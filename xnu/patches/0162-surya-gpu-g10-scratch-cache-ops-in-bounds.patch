@@ -1,0 +1,27 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -3463,7 +3463,13 @@
+ 	*g10_color_ts = 0;
+ 	*g10_depth_ts = 0;
+ 	*g10_cache_ts = 0;
+-	to_memory(cp_block_kva + CP_BLK_SCRATCH, PAGE_SIZE);
++	/* 0162: the scratch area is only the block's last 0x1000 bytes (CP_BLK_SCRATCH 0x11000 of
++	 * CP_BLK_BYTES 0x12000). PAGE_SIZE is 16 KiB on this kernel, so cleaning/invalidating
++	 * PAGE_SIZE from CP_BLK_SCRATCH ran past the end of the 0x14000-byte allocation and the
++	 * DC CVAC took a translation fault (ESR 0x96000147, CM=1, FAR = block end) - the 0160
++	 * and 0161 "G10 panic". Use the scratch size for both cache operations. */
++	const vm_size_t g10_scratch_bytes = CP_BLK_BYTES - CP_BLK_SCRATCH;
++	to_memory(cp_block_kva + CP_BLK_SCRATCH, g10_scratch_bytes);
+ 
+ 	printf("SWEET GPU: G10 A618 2D blit: 64-byte R8 copy src=0x%08x dst=0x%08x\n",
+ 	    CP_VA_SCRATCH + g10_src_off, CP_VA_SCRATCH + g10_dst_off);
+@@ -3553,7 +3559,7 @@
+ 		return;
+ 	}
+ 	for (vm_offset_t line = cp_block_kva + CP_BLK_SCRATCH;
+-	    line < cp_block_kva + CP_BLK_SCRATCH + PAGE_SIZE; line += 64) {
++	    line < cp_block_kva + CP_BLK_SCRATCH + g10_scratch_bytes; line += 64) {
+ 		__asm__ volatile ("dc ivac, %0" : : "r" (line) : "memory");
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");

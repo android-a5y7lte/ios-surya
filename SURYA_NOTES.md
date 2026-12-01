@@ -2932,3 +2932,19 @@ Nothing extra was needed - no new SMCs, no new register config. The CP from G6-b
 from G7 is already a fully functional PM4 processor as far as MEM_WRITE / CACHE_FLUSH_TS go.
 Next real rung is a6xx_hw_init (RBBM, UCHE, VBIF defaults) so we can issue 2D/3D state, not
 just scratch writes.
+
+### 2026-12-01: 0160/0161 "G10 panic" root cause - scratch cache ops ran past the block (patch 0162)
+Build 46722081767 (0156-0161, first build on `runner=macos-15-intel`; the arm64 macOS queue sat
+"capacity constrained", and main's workflow still asks for the retired macos-14). Boot with
+`sweetgpu=18 sweetzap=1` panicked on screen (photo): Kernel data abort, ESR 0x96000147,
+FAR 0xfffffe3ffa01c000, x20 0xfffffe3ffa008000 (= cp_block_kva).
+- ESR ISS bit 8 (CM) is set: the fault is a CACHE MAINTENANCE op, not a store. FAR = cp_block_kva
+  + 0x14000 = the end of round_page(CP_BLK_BYTES 0x12000) with 16 KiB pages.
+- 0160's G10 did `to_memory(cp_block_kva + CP_BLK_SCRATCH, PAGE_SIZE)` and a `dc ivac` loop over
+  PAGE_SIZE. PAGE_SIZE = 16 KiB here; scratch starts at 0x11000, so both ran 0x3000 past the end.
+- So G10 never reached the GPU; the earlier "3D blocks reject CPU MMIO" explanation for 0160 was
+  wrong (0161's pkt4 switch is still the correct way to write those registers).
+- 0162: both cache ops use `CP_BLK_BYTES - CP_BLK_SCRATCH` (0x1000).
+Side finding the same night: every image (old G9 kernel too, and with sweetzap=0) froze black with
+no log until the phone's `dtbo` partition was restored from the owner's backup
+(/home/jimmy/surya-backup-dtbo.img); something had changed dtbo since 2026-11-24.

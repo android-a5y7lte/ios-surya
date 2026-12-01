@@ -2993,3 +2993,17 @@ and the shim console's RED 0xffff0000 / iOS's BGRA surfaces show correct colours
 80-row bands, red / green / blue top to bottom, checks each against 0xffff0000 / 0xff00ff00 / 0xff0000ff,
 and gives CACHE_FLUSH_TS a marker (0x611d0001) that the CPU polls before reading back. Photo decides:
 red on top = colours fine (perception); blue on top = R/B swapped somewhere in the GPU->panel path.
+
+### ***** 2026-12-02 01:2x: G11 RGB BANDS - COLOURS CORRECT ON THE PANEL *****
+Build 46764766503 (0156-0164). Photo: evidence/2026-12-02-g11-adreno618-rgb-bands.jpg - red / green /
+blue top to bottom over the boot console, exactly as drawn. On-screen log:
+  G11 submitted 3 bands (ring 158 -> 330); ring idle RPTR=WPTR=330
+  band 0 (red) 80000/80000 = 0xffff0000, band 1 (green) 80000/80000 = 0xff00ff00, band 2 (blue) 80000/80000 = 0xff0000ff
+  row0 edges exact; total 240000/240000 -> ALL PIXELS VERIFIED
+So 0163's "looked blue" was perception; the GPU 2D path, format FMT6_8_8_8_8_UNORM + swap WXYZ and
+the panel all agree (a8r8g8b8).
+Open item: the CACHE_FLUSH_TS "timestamp" did not take our marker - it read 0x001123be after the full
+200 ms wait, the same value G10's three TS events produced. On this SQE the TIMESTAMP event writes the
+CP's own counter (or our 4-dword EVENT_WRITE layout is off for a6xx). Needed before real fencing:
+check Mesa's a6xx fd6_event_write / CP_EVENT_WRITE seqno layout (hakios a6xx.hpp:280 notes which
+events need_seqno).

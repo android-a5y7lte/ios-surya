@@ -3007,3 +3007,11 @@ Open item: the CACHE_FLUSH_TS "timestamp" did not take our marker - it read 0x00
 CP's own counter (or our 4-dword EVENT_WRITE layout is off for a6xx). Needed before real fencing:
 check Mesa's a6xx fd6_event_write / CP_EVENT_WRITE seqno layout (hakios a6xx.hpp:280 notes which
 events need_seqno).
+
+### Patch 0165: fences - CACHE_FLUSH_TS with bit 31 (IRQ form), as G7/G8
+G10/G11 used CP_EVENT_WRITE event|(1<<30) (Mesa's TIMESTAMP flag); on this SQE that writes the CP's own
+counter (0x0011xxxx) instead of the dword we pass, so it was useless as a fence (G11 waited the full
+200 ms). G7/G8's form - GPU_CP_EVENT_WRITE_IRQ (bit 31) | CACHE_FLUSH_TS, addr lo, hi, value - wrote
+our values (0x600d0001, 0xcafe000N). 0165 switches G10's and G11's CACHE_FLUSH_TS to it; G10 now
+writes 0x610d0001, G11 its 0x611d0001 marker. Expect "G11 flush timestamp 0x611d0001 after <small> us".
+(The CCU_FLUSH_*_TS events keep bit 30: they flush; their written value does not matter.)

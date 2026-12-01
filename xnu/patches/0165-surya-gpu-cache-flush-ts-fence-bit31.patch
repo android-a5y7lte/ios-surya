@@ -1,0 +1,37 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -3543,10 +3543,13 @@
+ 	cp_emit(0);
+ 	cp_emit(0);
+ 	cp_emit(pm4_pkt7(GPU_CP_EVENT_WRITE, 4));
+-	cp_emit(GPU_CP_CACHE_FLUSH_TS | (1u << 30)); /* CACHE_FLUSH_TS | TIMESTAMP */
++	/* 0165: CACHE_FLUSH_TS in the form this SQE honours (G7/G8, Linux a6xx_submit): bit 31,
++	 * address, value. With bit 30 (Mesa's TIMESTAMP flag) the CP wrote its own counter
++	 * (0x0011xxxx) instead of the value, so it could not serve as a fence. */
++	cp_emit(GPU_CP_EVENT_WRITE_IRQ | GPU_CP_CACHE_FLUSH_TS);
+ 	cp_emit(CP_VA_SCRATCH + g10_cache_ts_off);
+ 	cp_emit(0);
+-	cp_emit(0);
++	cp_emit(0x610d0001u);
+ 	cp_emit(pm4_pkt7(38u, 0)); /* CP_WAIT_FOR_IDLE */
+ 
+ 	to_memory(cp_block_kva + CP_BLK_RING, 1024);
+@@ -3567,7 +3570,7 @@
+ 	for (uint32_t i = 0; i < g10_width; i++) {
+ 		if (g10_dst[i] == g10_expected[i]) { g10_match++; }
+ 	}
+-	printf("SWEET GPU: G10 CCU timestamps color=0x%08x depth=0x%08x cache=0x%08x\n",
++	printf("SWEET GPU: G10 CCU timestamps color=0x%08x depth=0x%08x cache=0x%08x (cache fence want 0x610d0001)\n",
+ 	    *g10_color_ts, *g10_depth_ts, *g10_cache_ts);
+ 	printf("SWEET GPU: G10 destination matched %u/%u bytes\n", g10_match, g10_width);
+ 	if (g10_drained && g10_match == g10_width) {
+@@ -3651,7 +3654,7 @@
+ 			cp_emit(0);
+ 			cp_emit(0x611c0001u);
+ 			cp_emit(pm4_pkt7(GPU_CP_EVENT_WRITE, 4));
+-			cp_emit(GPU_CP_CACHE_FLUSH_TS | (1u << 30));
++			cp_emit(GPU_CP_EVENT_WRITE_IRQ | GPU_CP_CACHE_FLUSH_TS); /* 0165: bit 31 form: writes g11_ts_mark */
+ 			cp_emit(CP_VA_SCRATCH + g10_cache_ts_off);
+ 			cp_emit(0);
+ 			cp_emit(g11_ts_mark);

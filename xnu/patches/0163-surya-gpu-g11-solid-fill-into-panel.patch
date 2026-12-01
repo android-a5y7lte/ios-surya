@@ -1,0 +1,121 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -3572,6 +3572,117 @@
+ 	printf("SWEET GPU: G10 destination matched %u/%u bytes\n", g10_match, g10_width);
+ 	if (g10_drained && g10_match == g10_width) {
+ 		printf("SWEET GPU: G10 ***** ADRENO 618 EXECUTED A REAL 2D BLIT - PIXELS VERIFIED *****\n");
++		/* 0163 (G11): the 2D engine's solid fill, straight into the panel's memory. The ABL
++		 * splash framebuffer (0x9c000000, 1080x2400, 4320-byte rows, a8r8g8b8 = BGRA in memory)
++		 * is what the DSI video-mode panel scans out; nothing copies into it until backboardd's
++		 * first swap, so a fill here stays on the screen. Register recipe = Mesa/turnip r2d clear
++		 * (as hakios.adreno.c ring_fill): SOLID_COLOR, FMT6_8_8_8_8_UNORM via R2D_UNORM8, BGRA dst.
++		 * RB_2D_DST_PITCH is in 64-byte units and 4320 is not a multiple of 64, so the rectangle
++		 * is drawn as two passes with a 2-row pitch (8640 = 135 * 64): even rows from row y0, odd
++		 * rows from row y0+1 shifted 8 pixels (32 bytes) to stay 64-byte aligned.
++		 * Boot-arg sweetg11=0 skips it. */
++		uint32_t g11_on = 1;
++		(void)PE_parse_boot_argn("sweetg11", &g11_on, sizeof(g11_on));
++		if (g11_on) {
++			const uint64_t g11_fb_pa = 0x9c000000ull;
++			const uint32_t g11_stride = 4320u;
++			const uint32_t g11_x0 = 40u, g11_y0 = 1080u;      /* y0 even */
++			const uint32_t g11_w = 1000u, g11_h = 240u;       /* h even */
++			const uint32_t g11_va = 0x40100000u;              /* CP window L3 slots 0x100..0x1ff */
++			const uint64_t g11_span = g11_fb_pa + (uint64_t)g11_y0 * g11_stride;
++			const uint64_t g11_page = g11_span & ~0xfffull;
++			const uint32_t g11_off = (uint32_t)(g11_span - g11_page);
++			const uint32_t g11_npages = (g11_off + g11_h * g11_stride + 0xfffu) >> 12;
++			const uint32_t g11_va_even = g11_va + g11_off;
++			const uint32_t g11_va_odd = g11_va_even + g11_stride + 32u;
++			printf("SWEET GPU: G11 solid fill into the panel: %ux%u at (%u,%u), fb pa 0x%llx, %u pages at gpu va 0x%08x (even 0x%08x odd 0x%08x)\n",
++			    g11_w, g11_h, g11_x0, g11_y0, (unsigned long long)g11_page, g11_npages, g11_va, g11_va_even, g11_va_odd);
++			if (g11_npages > 0x100u || (g11_va_even & 63u) || (g11_va_odd & 63u)) {
++				printf("SWEET GPU: G11 window does not fit / not 64-byte aligned - skipped\n");
++				return;
++			}
++			/* map the panel rows: these L3 slots were never valid, so the SMMU holds nothing stale */
++			uint64_t *g11_l3 = (uint64_t *)(cp_block_kva + CP_BLK_L3);
++			for (uint32_t k = 0; k < g11_npages; k++) {
++				g11_l3[((g11_va >> 12) & 0x1ffu) + k] = (g11_page + ((uint64_t)k << 12)) | PTE_CP | PTE_PAGE;
++			}
++			to_memory(cp_block_kva + CP_BLK_L3, 0x1000u);
++
++			const uint32_t g11_fmt = 0x30u;                                           /* FMT6_8_8_8_8_UNORM */
++			const uint32_t g11_blit = 0x80u | (g11_fmt << 8) | (0xfu << 20) | (0x10u << 24); /* SOLID, all channels, R2D_UNORM8 */
++			const uint32_t g11_color[4] = { 255u, 128u, 0u, 255u };                    /* orange: R, G, B, A */
++			const uint32_t g11_hpass = g11_h / 2u;
++			uint32_t g11_pre = cp_wptr;
++			cp_emit(pm4_pkt7(101u, 1)); /* CP_SET_MARKER: RM6_BLIT2DSCALE */
++			cp_emit(12u);
++			cp_emit(pm4_pkt7(38u, 0));  /* CP_WAIT_FOR_IDLE */
++			cp_emit_pkt4_one(0x8e07u, 0x08000000u);          /* RB_CCU_CNTL as G10 */
++			for (uint32_t pass = 0; pass < 2u; pass++) {
++				const uint32_t base = pass ? g11_va_odd : g11_va_even;
++				const uint32_t x = pass ? g11_x0 - 8u : g11_x0;
++				cp_emit_pkt4_one(0x8405u, x);                                  /* GRAS_2D_DST_TL (y 0) */
++				cp_emit_pkt4_one(0x8406u, (x + g11_w - 1u) | ((g11_hpass - 1u) << 16)); /* GRAS_2D_DST_BR */
++				cp_emit_pkt4(0x8c2cu, 4, g11_color);                           /* RB_2D_SRC_SOLID_C0..3 */
++				cp_emit_pkt4_one(0x8c00u, g11_blit);                           /* RB_2D_BLIT_CNTL */
++				cp_emit_pkt4_one(0x8400u, g11_blit);                           /* GRAS_2D_BLIT_CNTL */
++				cp_emit_pkt4_one(0xacc0u, 1u | (g11_fmt << 3) | (0xfu << 12)); /* SP_2D_DST_FORMAT, NORM */
++				cp_emit_pkt4_one(0x8c01u, 0u);                                 /* RB_2D_PIXEL_CNTL */
++				const uint32_t dst[4] = { g11_fmt | (1u << 10), base, 0u, (2u * g11_stride) >> 6 }; /* BGRA linear, pitch 8640 */
++				cp_emit_pkt4(0x8c17u, 4, dst);                                 /* RB_2D_DST_INFO, lo, hi, PITCH */
++				cp_emit(pm4_pkt7(38u, 0));  /* CP_WAIT_FOR_IDLE */
++				cp_emit(pm4_pkt7(44u, 1));  /* CP_BLIT */
++				cp_emit(3u);                /* BLIT_OP_SCALE */
++				cp_emit(pm4_pkt7(38u, 0));
++			}
++			cp_emit(pm4_pkt7(GPU_CP_EVENT_WRITE, 4));
++			cp_emit(0x4000001du);       /* PC_CCU_FLUSH_COLOR_TS | TIMESTAMP */
++			cp_emit(CP_VA_SCRATCH + g10_color_ts_off);
++			cp_emit(0);
++			cp_emit(0);
++			cp_emit(pm4_pkt7(GPU_CP_EVENT_WRITE, 4));
++			cp_emit(GPU_CP_CACHE_FLUSH_TS | (1u << 30));
++			cp_emit(CP_VA_SCRATCH + g10_cache_ts_off);
++			cp_emit(0);
++			cp_emit(0);
++			cp_emit(pm4_pkt7(38u, 0));
++			to_memory(cp_block_kva + CP_BLK_RING, CP_RING_BYTES);
++			cp_wr(core, A6XX_CP_RB_WPTR, cp_wptr);
++			printf("SWEET GPU: G11 submitted (ring %u -> %u)\n", g11_pre, cp_wptr);
++			bool g11_drained = cp_wait_idle(core, "G11 panel fill");
++			/* read the panel back through an uncached mapping and count orange pixels */
++			volatile uint32_t *g11_px = (volatile uint32_t *)ml_io_map((vm_offset_t)g11_page, (vm_size_t)g11_npages << 12);
++			const uint32_t g11_want = 0xffff8000u;      /* BGRA bytes 00 80 ff ff */
++			uint32_t g11_ok = 0, g11_first_bad = 0, g11_bad_val = 0;
++			bool g11_seen_bad = false;
++			for (uint32_t y = 0; y < g11_h; y++) {
++				volatile uint32_t *row = (volatile uint32_t *)((volatile uint8_t *)g11_px + g11_off + y * g11_stride);
++				for (uint32_t x = g11_x0; x < g11_x0 + g11_w; x++) {
++					uint32_t v = row[x];
++					if (v == g11_want) {
++						g11_ok++;
++					} else if (!g11_seen_bad) {
++						g11_seen_bad = true;
++						g11_first_bad = (y << 16) | x;
++						g11_bad_val = v;
++					}
++				}
++			}
++			volatile uint32_t *r0 = (volatile uint32_t *)((volatile uint8_t *)g11_px + g11_off);
++			volatile uint32_t *r1 = (volatile uint32_t *)((volatile uint8_t *)g11_px + g11_off + g11_stride);
++			printf("SWEET GPU: G11 row0 [x0-1]=0x%08x [x0]=0x%08x [x1]=0x%08x [x1+1]=0x%08x row1 [x0]=0x%08x [x1]=0x%08x\n",
++			    r0[g11_x0 - 1u], r0[g11_x0], r0[g11_x0 + g11_w - 1u], r0[g11_x0 + g11_w], r1[g11_x0], r1[g11_x0 + g11_w - 1u]);
++			printf("SWEET GPU: G11 drained=%d orange pixels %u/%u (want 0x%08x)\n", g11_drained, g11_ok, g11_w * g11_h, g11_want);
++			if (g11_seen_bad) {
++				printf("SWEET GPU: G11 first mismatch at row %u x %u = 0x%08x\n", g11_first_bad >> 16, g11_first_bad & 0xffffu, g11_bad_val);
++			}
++			if (g11_drained && g11_ok == g11_w * g11_h) {
++				printf("SWEET GPU: G11 ***** THE ADRENO 618 DREW ON THE SCREEN - ORANGE BAND VERIFIED *****\n");
++			}
++			printf("SWEET GPU: G11 holding the picture for 4 s\n");
++			for (int i = 0; i < 4000; i++) {
++				IODelay(1000);
++			}
++		}
+ 	} else {
+ 		printf("SWEET GPU: G10 2D blit did not verify (drained=%d, matched=%u/%u)\n",
+ 		    g10_drained, g10_match, g10_width);

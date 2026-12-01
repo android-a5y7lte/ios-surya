@@ -2964,3 +2964,14 @@ those blocks are fine once the CP has run - only 0160's cache-op overrun was eve
 The three CCU timestamps share one value (0x00110e87), not the event-specific constants yet - worth a
 look before relying on them as fences. Next rungs: blit into the framebuffer (visible pixels), then a
 solid-fill / clear, then the 3D draw path (VS/FS, Mesa freedreno a6xx reference).
+
+### Patch 0163: G11 - 2D solid fill straight into the panel (visible test)
+Runs only after G10 verifies. Maps the panel rows y=1080..1319 of the ABL framebuffer (0x9c000000,
+4320-byte rows, BGRA) into the CP's L3 at GPU VA 0x40100000 (254 pages, slots 0x100..0x1fd; never-valid
+slots, so no TLB invalidate), then a Mesa/turnip r2d solid clear (recipe cross-checked with
+hakios.adreno.c ring_fill: SOLID_COLOR | FMT6_8_8_8_8_UNORM<<8 | MASK 0xf | R2D_UNORM8, SP_2D_DST_FORMAT
+with the NORM bit, RB_2D_DST_INFO BGRA = 0x30 | 1<<10). RB_2D_DST_PITCH is bytes>>6 and 4320 is not a
+multiple of 64, so two passes with pitch 8640: even rows from row 1080, odd rows from row 1081 + 32
+bytes (x shifted -8). Orange (255,128,0) -> expect 0xffff8000 per pixel. CPU reads the band back
+through ml_io_map and counts; holds the picture 4 s. sweetg11=0 skips.
+Expected on screen during the black phase: an orange band 1000x240 in the middle of the screen.

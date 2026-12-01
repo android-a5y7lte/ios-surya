@@ -2986,3 +2986,10 @@ Colour/format/swap correct (0xffff8000 = BGRA orange); both interleaved passes l
 The 2000 "misses" are a readback race: row 1 x40 read black in the counting loop but orange in the
 print right after. RPTR==WPTR is not "pixels in memory" - next time poll the CACHE_FLUSH_TS
 timestamp (scratch) before the CPU readback; same issue explains G10's identical TS values.
+
+### Patch 0164: G11 as red/green/blue bands + wait for the flush timestamp
+Owner saw 0163's band on screen but said it looked BLUE, while the readback was 0xffff8000 (BGRA orange)
+and the shim console's RED 0xffff0000 / iOS's BGRA surfaces show correct colours. 0164 draws three
+80-row bands, red / green / blue top to bottom, checks each against 0xffff0000 / 0xff00ff00 / 0xff0000ff,
+and gives CACHE_FLUSH_TS a marker (0x611d0001) that the CPU polls before reading back. Photo decides:
+red on top = colours fine (perception); blue on top = R/B swapped somewhere in the GPU->panel path.

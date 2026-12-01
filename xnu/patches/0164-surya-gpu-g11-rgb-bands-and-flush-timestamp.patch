@@ -1,0 +1,151 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -3608,75 +3608,103 @@
+ 			}
+ 			to_memory(cp_block_kva + CP_BLK_L3, 0x1000u);
+ 
++			/* 0164: three bands, red / green / blue top to bottom (80 rows each), so a photo shows
++			 * at once whether R and B reach the panel swapped. The CACHE_FLUSH_TS now carries a
++			 * marker value and the CPU waits for it before reading the panel back (0163's
++			 * 238000/240000 was the readback racing the last writes). */
+ 			const uint32_t g11_fmt = 0x30u;                                           /* FMT6_8_8_8_8_UNORM */
+ 			const uint32_t g11_blit = 0x80u | (g11_fmt << 8) | (0xfu << 20) | (0x10u << 24); /* SOLID, all channels, R2D_UNORM8 */
+-			const uint32_t g11_color[4] = { 255u, 128u, 0u, 255u };                    /* orange: R, G, B, A */
+-			const uint32_t g11_hpass = g11_h / 2u;
++			const uint32_t g11_band_rows = g11_h / 3u;                                 /* 80, even */
++			const uint32_t g11_colors[3][4] = { { 255u, 0u, 0u, 255u }, { 0u, 255u, 0u, 255u }, { 0u, 0u, 255u, 255u } };
++			const uint32_t g11_want[3] = { 0xffff0000u, 0xff00ff00u, 0xff0000ffu };    /* a8r8g8b8 as the panel reads it */
++			const uint32_t g11_ts_mark = 0x611d0001u;
++			volatile uint32_t *g11_ts = (volatile uint32_t *)(cp_block_kva + CP_BLK_SCRATCH + g10_cache_ts_off);
++			*g11_ts = 0;
++			to_memory(cp_block_kva + CP_BLK_SCRATCH, g10_scratch_bytes);
+ 			uint32_t g11_pre = cp_wptr;
+ 			cp_emit(pm4_pkt7(101u, 1)); /* CP_SET_MARKER: RM6_BLIT2DSCALE */
+ 			cp_emit(12u);
+ 			cp_emit(pm4_pkt7(38u, 0));  /* CP_WAIT_FOR_IDLE */
+ 			cp_emit_pkt4_one(0x8e07u, 0x08000000u);          /* RB_CCU_CNTL as G10 */
+-			for (uint32_t pass = 0; pass < 2u; pass++) {
+-				const uint32_t base = pass ? g11_va_odd : g11_va_even;
+-				const uint32_t x = pass ? g11_x0 - 8u : g11_x0;
+-				cp_emit_pkt4_one(0x8405u, x);                                  /* GRAS_2D_DST_TL (y 0) */
+-				cp_emit_pkt4_one(0x8406u, (x + g11_w - 1u) | ((g11_hpass - 1u) << 16)); /* GRAS_2D_DST_BR */
+-				cp_emit_pkt4(0x8c2cu, 4, g11_color);                           /* RB_2D_SRC_SOLID_C0..3 */
+-				cp_emit_pkt4_one(0x8c00u, g11_blit);                           /* RB_2D_BLIT_CNTL */
+-				cp_emit_pkt4_one(0x8400u, g11_blit);                           /* GRAS_2D_BLIT_CNTL */
+-				cp_emit_pkt4_one(0xacc0u, 1u | (g11_fmt << 3) | (0xfu << 12)); /* SP_2D_DST_FORMAT, NORM */
+-				cp_emit_pkt4_one(0x8c01u, 0u);                                 /* RB_2D_PIXEL_CNTL */
+-				const uint32_t dst[4] = { g11_fmt | (1u << 10), base, 0u, (2u * g11_stride) >> 6 }; /* BGRA linear, pitch 8640 */
+-				cp_emit_pkt4(0x8c17u, 4, dst);                                 /* RB_2D_DST_INFO, lo, hi, PITCH */
+-				cp_emit(pm4_pkt7(38u, 0));  /* CP_WAIT_FOR_IDLE */
+-				cp_emit(pm4_pkt7(44u, 1));  /* CP_BLIT */
+-				cp_emit(3u);                /* BLIT_OP_SCALE */
+-				cp_emit(pm4_pkt7(38u, 0));
++			for (uint32_t band = 0; band < 3u; band++) {
++				for (uint32_t pass = 0; pass < 2u; pass++) {
++					const uint32_t base = (pass ? g11_va_odd : g11_va_even) + band * g11_band_rows * g11_stride;
++					const uint32_t x = pass ? g11_x0 - 8u : g11_x0;
++					cp_emit_pkt4_one(0x8405u, x);                                  /* GRAS_2D_DST_TL (y 0) */
++					cp_emit_pkt4_one(0x8406u, (x + g11_w - 1u) | ((g11_band_rows / 2u - 1u) << 16)); /* GRAS_2D_DST_BR */
++					cp_emit_pkt4(0x8c2cu, 4, g11_colors[band]);                    /* RB_2D_SRC_SOLID_C0..3 */
++					cp_emit_pkt4_one(0x8c00u, g11_blit);                           /* RB_2D_BLIT_CNTL */
++					cp_emit_pkt4_one(0x8400u, g11_blit);                           /* GRAS_2D_BLIT_CNTL */
++					cp_emit_pkt4_one(0xacc0u, 1u | (g11_fmt << 3) | (0xfu << 12)); /* SP_2D_DST_FORMAT, NORM */
++					cp_emit_pkt4_one(0x8c01u, 0u);                                 /* RB_2D_PIXEL_CNTL */
++					const uint32_t dst[4] = { g11_fmt | (1u << 10), base, 0u, (2u * g11_stride) >> 6 }; /* BGRA linear, pitch 8640 */
++					cp_emit_pkt4(0x8c17u, 4, dst);                                 /* RB_2D_DST_INFO, lo, hi, PITCH */
++					cp_emit(pm4_pkt7(38u, 0));  /* CP_WAIT_FOR_IDLE */
++					cp_emit(pm4_pkt7(44u, 1));  /* CP_BLIT */
++					cp_emit(3u);                /* BLIT_OP_SCALE */
++					cp_emit(pm4_pkt7(38u, 0));
++				}
+ 			}
+ 			cp_emit(pm4_pkt7(GPU_CP_EVENT_WRITE, 4));
+ 			cp_emit(0x4000001du);       /* PC_CCU_FLUSH_COLOR_TS | TIMESTAMP */
+ 			cp_emit(CP_VA_SCRATCH + g10_color_ts_off);
+ 			cp_emit(0);
+-			cp_emit(0);
++			cp_emit(0x611c0001u);
+ 			cp_emit(pm4_pkt7(GPU_CP_EVENT_WRITE, 4));
+ 			cp_emit(GPU_CP_CACHE_FLUSH_TS | (1u << 30));
+ 			cp_emit(CP_VA_SCRATCH + g10_cache_ts_off);
+ 			cp_emit(0);
+-			cp_emit(0);
++			cp_emit(g11_ts_mark);
+ 			cp_emit(pm4_pkt7(38u, 0));
+ 			to_memory(cp_block_kva + CP_BLK_RING, CP_RING_BYTES);
+ 			cp_wr(core, A6XX_CP_RB_WPTR, cp_wptr);
+-			printf("SWEET GPU: G11 submitted (ring %u -> %u)\n", g11_pre, cp_wptr);
++			printf("SWEET GPU: G11 submitted 3 bands (ring %u -> %u)\n", g11_pre, cp_wptr);
+ 			bool g11_drained = cp_wait_idle(core, "G11 panel fill");
+-			/* read the panel back through an uncached mapping and count orange pixels */
++			/* wait for the flush timestamp: only then are the pixels in memory */
++			uint32_t g11_tsv = 0;
++			int g11_wait_us = 0;
++			for (; g11_wait_us < 200000; g11_wait_us += 100) {
++				__asm__ volatile ("dc ivac, %0" : : "r" ((vm_offset_t)g11_ts) : "memory");
++				__asm__ volatile ("dsb sy" ::: "memory");
++				g11_tsv = *g11_ts;
++				if (g11_tsv == g11_ts_mark) {
++					break;
++				}
++				IODelay(100);
++			}
++			printf("SWEET GPU: G11 flush timestamp 0x%08x after %d us (want 0x%08x)\n", g11_tsv, g11_wait_us, g11_ts_mark);
++			/* read the panel back through an uncached mapping, band by band */
+ 			volatile uint32_t *g11_px = (volatile uint32_t *)ml_io_map((vm_offset_t)g11_page, (vm_size_t)g11_npages << 12);
+-			const uint32_t g11_want = 0xffff8000u;      /* BGRA bytes 00 80 ff ff */
+-			uint32_t g11_ok = 0, g11_first_bad = 0, g11_bad_val = 0;
+-			bool g11_seen_bad = false;
+-			for (uint32_t y = 0; y < g11_h; y++) {
+-				volatile uint32_t *row = (volatile uint32_t *)((volatile uint8_t *)g11_px + g11_off + y * g11_stride);
+-				for (uint32_t x = g11_x0; x < g11_x0 + g11_w; x++) {
+-					uint32_t v = row[x];
+-					if (v == g11_want) {
+-						g11_ok++;
+-					} else if (!g11_seen_bad) {
+-						g11_seen_bad = true;
+-						g11_first_bad = (y << 16) | x;
+-						g11_bad_val = v;
++			uint32_t g11_total = 0;
++			for (uint32_t band = 0; band < 3u; band++) {
++				uint32_t ok = 0, bad_val = 0, bad_pos = 0;
++				bool seen_bad = false;
++				for (uint32_t y = band * g11_band_rows; y < (band + 1u) * g11_band_rows; y++) {
++					volatile uint32_t *row = (volatile uint32_t *)((volatile uint8_t *)g11_px + g11_off + y * g11_stride);
++					for (uint32_t x = g11_x0; x < g11_x0 + g11_w; x++) {
++						uint32_t v = row[x];
++						if (v == g11_want[band]) {
++							ok++;
++						} else if (!seen_bad) {
++							seen_bad = true;
++							bad_val = v;
++							bad_pos = (y << 16) | x;
++						}
+ 					}
+ 				}
++				g11_total += ok;
++				printf("SWEET GPU: G11 band %u (%s) %u/%u pixels = 0x%08x%s", band, band == 0 ? "red" : band == 1 ? "green" : "blue",
++				    ok, g11_w * g11_band_rows, g11_want[band], seen_bad ? "" : "\n");
++				if (seen_bad) {
++					printf(", first other row %u x %u = 0x%08x\n", bad_pos >> 16, bad_pos & 0xffffu, bad_val);
++				}
+ 			}
+ 			volatile uint32_t *r0 = (volatile uint32_t *)((volatile uint8_t *)g11_px + g11_off);
+-			volatile uint32_t *r1 = (volatile uint32_t *)((volatile uint8_t *)g11_px + g11_off + g11_stride);
+-			printf("SWEET GPU: G11 row0 [x0-1]=0x%08x [x0]=0x%08x [x1]=0x%08x [x1+1]=0x%08x row1 [x0]=0x%08x [x1]=0x%08x\n",
+-			    r0[g11_x0 - 1u], r0[g11_x0], r0[g11_x0 + g11_w - 1u], r0[g11_x0 + g11_w], r1[g11_x0], r1[g11_x0 + g11_w - 1u]);
+-			printf("SWEET GPU: G11 drained=%d orange pixels %u/%u (want 0x%08x)\n", g11_drained, g11_ok, g11_w * g11_h, g11_want);
+-			if (g11_seen_bad) {
+-				printf("SWEET GPU: G11 first mismatch at row %u x %u = 0x%08x\n", g11_first_bad >> 16, g11_first_bad & 0xffffu, g11_bad_val);
+-			}
+-			if (g11_drained && g11_ok == g11_w * g11_h) {
+-				printf("SWEET GPU: G11 ***** THE ADRENO 618 DREW ON THE SCREEN - ORANGE BAND VERIFIED *****\n");
++			printf("SWEET GPU: G11 row0 [x0-1]=0x%08x [x0]=0x%08x [x1]=0x%08x [x1+1]=0x%08x\n",
++			    r0[g11_x0 - 1u], r0[g11_x0], r0[g11_x0 + g11_w - 1u], r0[g11_x0 + g11_w]);
++			printf("SWEET GPU: G11 drained=%d total %u/%u\n", g11_drained, g11_total, g11_w * g11_band_rows * 3u);
++			if (g11_drained && g11_total == g11_w * g11_band_rows * 3u) {
++				printf("SWEET GPU: G11 ***** THE ADRENO 618 DREW RED/GREEN/BLUE BANDS - ALL PIXELS VERIFIED *****\n");
+ 			}
+ 			printf("SWEET GPU: G11 holding the picture for 4 s\n");
+ 			for (int i = 0; i < 4000; i++) {

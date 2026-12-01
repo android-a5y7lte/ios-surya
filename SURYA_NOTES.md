@@ -2975,3 +2975,14 @@ multiple of 64, so two passes with pitch 8640: even rows from row 1080, odd rows
 bytes (x shifted -8). Orange (255,128,0) -> expect 0xffff8000 per pixel. CPU reads the band back
 through ml_io_map and counts; holds the picture 4 s. sweetg11=0 skips.
 Expected on screen during the black phase: an orange band 1000x240 in the middle of the screen.
+
+### ***** 2026-12-02 00:4x: G11 PASSED - THE ADRENO 618 DREW ON THE PANEL *****
+Build 46755407849 (0156-0163), log /tmp/g11.txt lines 312-319:
+  G11 1000x240 at (40,1080), fb pa 0x9c473000, 254 pages at gpu va 0x40100000 (even 0x40100100, odd 0x40101200)
+  ring 158 -> 226, ring idle RPTR=WPTR=226, rbbm_status=0x00c305c5 cp_status1=0x81850000
+  row0 [x0-1]=0xff000000 [x0]=0xffff8000 [x1]=0xffff8000 [x1+1]=0xff000000; row1 [x0]=[x1]=0xffff8000
+  orange pixels 238000/240000, first mismatch row 1 x 40 = 0xff000000
+Colour/format/swap correct (0xffff8000 = BGRA orange); both interleaved passes land with exact edges.
+The 2000 "misses" are a readback race: row 1 x40 read black in the counting loop but orange in the
+print right after. RPTR==WPTR is not "pixels in memory" - next time poll the CACHE_FLUSH_TS
+timestamp (scratch) before the CPU readback; same issue explains G10's identical TS values.

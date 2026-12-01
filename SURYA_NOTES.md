@@ -2948,3 +2948,19 @@ FAR 0xfffffe3ffa01c000, x20 0xfffffe3ffa008000 (= cp_block_kva).
 Side finding the same night: every image (old G9 kernel too, and with sweetzap=0) froze black with
 no log until the phone's `dtbo` partition was restored from the owner's backup
 (/home/jimmy/surya-backup-dtbo.img); something had changed dtbo since 2026-11-24.
+
+### ***** 2026-12-01 23:5x: G10 PASSED - THE ADRENO 618 EXECUTED A REAL 2D BLIT *****
+Build 46748285935 (0156-0162), `ARGS='sweetgpu=18 sweetzap=1' tools/surya-test4.sh K 5`, log /tmp/g10b.txt
+(boot-args line confirms cpus=6 sweetgpu=18 sweetzap=1). Lines 295-312:
+  G9 all readbacks match -> G9 COMPLETE
+  G10 entry; 12 pkt4 static-state regs (ring 66 -> 90); ring idle RPTR=WPTR=90
+  G10 static-state readback PC_MODE=0x1f TPL1=0x108000 GRAS=0x880 SP_CHICKEN=0x430 HLSQ=0x80000  (all = written values)
+  G10 64-byte R8 copy src=0x40020400 dst=0x40020800, 68 dwords (ring 90 -> 158), ring idle RPTR=WPTR=158
+      rbbm_status=0x00d30505 cp_status1=0x81c30000 after the blit
+  CCU timestamps color=depth=cache=0x00110e87
+  destination matched 64/64 bytes -> ***** ADRENO 618 EXECUTED A REAL 2D BLIT - PIXELS VERIFIED *****
+Notes: pkt4 writes into the 3D blocks land (readbacks equal the written values, so CPU MMIO READS of
+those blocks are fine once the CP has run - only 0160's cache-op overrun was ever wrong).
+The three CCU timestamps share one value (0x00110e87), not the event-specific constants yet - worth a
+look before relying on them as fences. Next rungs: blit into the framebuffer (visible pixels), then a
+solid-fill / clear, then the 3D draw path (VS/FS, Mesa freedreno a6xx reference).

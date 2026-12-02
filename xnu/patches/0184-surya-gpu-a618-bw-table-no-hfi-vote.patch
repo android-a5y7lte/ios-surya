@@ -1,0 +1,114 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -1185,6 +1185,45 @@ cmddb_open(void)
+ }
+ 
+ /* one ARC resource by name, e.g. "gfx.lvl". Returns false and explains on any problem. */
++/*
++ * 0184: a BCM (bus) resource's RPMh address by name, for the BW vote table (hakios looks up "SH0", "MC0", "ACV"
++ * and "CN0" the same way; mainline hard-codes sc7180's in a618_build_bw_table). 0 = not found / ambiguous.
++ */
++static uint32_t
++cmddb_bcm_addr(const char *res)
++{
++	if (!cmddb_open()) {
++		return 0;
++	}
++	uint32_t key[2] = { 0u, 0u };
++	for (unsigned i = 0; i < 8u && res[i] != '\0'; i++) {
++		key[i / 4u] |= (uint32_t)(uint8_t)res[i] << (8u * (i % 4u));
++	}
++	uint32_t found = 0;
++	unsigned matches = 0;
++	for (unsigned i = 0; i < 8u; i++) {
++		uint32_t h = 8u + 16u * i;
++		unsigned slave = cmddb_rd16(h);
++		if (slave == 0) {
++			break;
++		}
++		uint32_t entries = CMDDB_HEADER + cmddb_rd16(h + 2u);
++		unsigned count = cmddb_rd16(h + 6u);
++		if ((entries & 3u) != 0u || !cmddb_in_range(entries, count * CMDDB_ENTRY)) {
++			return 0;
++		}
++		for (unsigned j = 0; j < count; j++) {
++			uint32_t e = entries + CMDDB_ENTRY * j;
++			if (cmddb_rd(e) == key[0] && cmddb_rd(e + 4u) == key[1]) {
++				found = cmddb_rd(e + 16u);
++				matches++;
++			}
++		}
++	}
++	printf("SWEET GPU: G5-c cmd-db %s -> 0x%05x%s\n", res, found, matches == 1u ? "" : " (not exactly one match: unused)");
++	return matches == 1u ? found : 0u;
++}
++
+ static bool
+ cmddb_arc_levels(const char *res, uint16_t *vals, unsigned max, unsigned *num, uint32_t *address)
+ {
+@@ -2576,7 +2615,33 @@ sweet_gpu_g4d_hfi(int stage) /* 0=G4d-c, 1=+G4d-d, 2=+G4d-e */
+ 					}
+ 					seqn++;
+ 					m[0] = H2F_MSG_BW_VOTE_TBL_ID | (BW_TBL_DW << 8) | (seqn << 20);
+-					m[1] = 1u;      /* bw_level_num; cnoc/ddr cmds and wait masks 0 */
++					m[1] = 1u;      /* bw_level_num */
++					/*
++					 * 0184: as mainline's a618_build_bw_table - one "off" level, but WITH its commands: 3 DDR
++					 * (wait mask 1, data 0x40000000) and 1 CNOC (wait 1, data 0x40000000 / 0x60000001). Until now
++					 * the table had none, and the GMU firmware faulted (CM3_FAULT) when asked for a speed.
++					 * Layout (a6xx_hfi_msg_bw_table): [2] cnoc_cmds_num [3] ddr_cmds_num [4] cnoc_wait [5] ddr_wait
++					 * [6..11] cnoc addrs [12..23] cnoc data[2][6] [24..31] ddr addrs [32..] ddr data[16][8].
++					 */
++					{
++						const uint32_t sh0 = cmddb_bcm_addr("SH0"), mc0 = cmddb_bcm_addr("MC0");
++						const uint32_t acv = cmddb_bcm_addr("ACV"), cn0 = cmddb_bcm_addr("CN0");
++						if (sh0 && mc0 && acv && cn0) {
++							m[2] = 1u;
++							m[3] = 3u;
++							m[4] = 1u;
++							m[5] = 1u;
++							m[6] = cn0;
++							m[12] = 0x40000000u;
++							m[18] = 0x60000001u;
++							m[24] = mc0;
++							m[25] = sh0;
++							m[26] = acv;
++							m[32] = m[33] = m[34] = 0x40000000u;
++						} else {
++							printf("SWEET GPU: G5-c BW table: a bus resource is missing from cmd-db - sent without commands\n");
++						}
++					}
+ 					if (sweet_hfi_cmd(g, hfi_u, q0_data, q1_data, stage_label,
+ 					    "H2F_MSG_BW_VOTE_TBL", m, BW_TBL_DW)) {
+ 						seqn++;
+@@ -2584,28 +2649,7 @@ sweet_gpu_g4d_hfi(int stage) /* 0=G4d-c, 1=+G4d-d, 2=+G4d-e */
+ 						m[1] = 0u;
+ 						if (sweet_hfi_cmd(g, hfi_u, q0_data, q1_data,
+ 						    stage_label, "H2F_MSG_TEST", m, 2u)) {
+-							/*
+-							 * 0182: the speed, as KGSL (gmu_dcvs_set) and hakios ask for it: H2F_MSG_GX_BW_PERF_VOTE
+-							 * (id 30) {ack_type 1 = block, freq = index into PERF_TBL, bw = 0xffffffff "no change"}.
+-							 * 0179's DCVS register + OOB path (mainline's legacy one) was never acknowledged here.
+-							 */
+-							uint32_t lvl = gx_levels ? gx_levels - 1u : 0u;
+-							(void)PE_parse_boot_argn("sweetgpulevel", &lvl, sizeof(lvl));
+-							if (gx_levels != 0u && lvl != 255u) {
+-								if (lvl >= gx_levels) {
+-									lvl = gx_levels - 1u;
+-								}
+-								seqn++;
+-								m[0] = 30u | (4u << 8) | (seqn << 20);
+-								m[1] = 1u;
+-								m[2] = lvl;
+-								m[3] = 0xffffffffu;
+-								sweet_gpu_freq_mhz = gx_khz[lvl] / 1000u;
+-								sweet_gpu_freq_ok = sweet_hfi_cmd(g, hfi_u, q0_data, q1_data, stage_label,
+-								    "H2F_MSG_GX_BW_PERF_VOTE", m, 4u) ? 2u : 0u;
+-								printf("SWEET GPU: freq: GX_BW_PERF_VOTE level %u of %u (%u MHz) %s\n", lvl,
+-								    gx_levels, sweet_gpu_freq_mhz, sweet_gpu_freq_ok ? "acknowledged" : "NOT acknowledged");
+-							}
++							/* 0184: no H2F_MSG_GX_BW_PERF_VOTE - this (legacy, v1) firmware does not know it (0183: no ack) */
+ 							/*
+ 							 * 0183: and the register way where mainline does it for the a618 (sc7180, legacy GMU):
+ 							 * a6xx_gmu_resume -> a6xx_hfi_start -> a6xx_gmu_set_initial_freq, BEFORE the gpu OOB.

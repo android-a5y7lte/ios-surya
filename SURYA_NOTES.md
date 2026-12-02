@@ -3350,3 +3350,17 @@ GX_BW_PERF_VOTE (id 30) was not acknowledged either. On this family the GMU sets
 - a6xx_gmu_resume: a6xx_hfi_start -> a6xx_gmu_set_initial_freq BEFORE the gpu OOB. sweet_gpu_set_freq (registers +
   DCVS OOB) now runs right after H2F_MSG_TEST (after the HFI vote attempt), not after the gpu OOB.
 - DCVS_RETURN kept and printed in the 5 s line.
+
+### 2026-12-03 00:21: 0183 boot - GPU did not come up; log (recovery pull) shows why
+FW_VER/PERF_TBL/BW_VOTE_TBL/TEST acked err=0, intr only 0x1. H2F_MSG_GX_BW_PERF_VOTE: no ack, intr 0 (v1 firmware does
+not know id 30). DCVS OOB right after: TIMED OUT with intr_info 0x00800000 = CM3_FAULT (the GMU firmware faulted on the
+speed request); then the gpu OOB timed out too -> no G10, no SweetGPU/HakiosGPU services.
+Our PERF_TBL matches mainline's v1 layout (0,180,267,355,430,565,650,800 MHz). Our BW_VOTE_TBL had ZERO commands;
+mainline's a618_build_bw_table sends one "off" level WITH 3 DDR commands + 1 CNOC command (hakios: SH0/MC0/ACV/CN0).
+
+## 0184 - BW table as a618_build_bw_table; no HFI perf vote
+- cmddb_bcm_addr(name): BCM addresses of SH0, MC0, ACV, CN0 from this phone's cmd-db (logged "G5-c cmd-db X -> addr").
+- BW_VOTE_TBL: bw_level_num 1, cnoc_cmds 1 (CN0, wait 1, data 0x40000000 / 0x60000001), ddr_cmds 3 (MC0, SH0, ACV,
+  wait 1, data 0x40000000 each).
+- H2F_MSG_GX_BW_PERF_VOTE removed. The DCVS register+OOB request stays at mainline's spot (after HFI start).
+- If the GPU still does not come up: sweetgpulevel=255 skips the speed request (0181 behaviour).

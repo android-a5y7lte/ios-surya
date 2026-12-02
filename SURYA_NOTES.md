@@ -3059,3 +3059,19 @@ Kernel: one 0x1c000 WCOMB block (per case 0x8000, texture at 0x18000), per-case 
 checks: G12 lit 2016 + one colour; G13 lit 4096 + >1000 colour changes along rows; G14 lit 4096, every
 pixel one of the 16 texels, >= 4 texels used. 8x16 hash-ASCII picture each; the three shown 4x side by
 side at y 1400, held 5 s. sweetg12=BITMASK (default 7).
+
+### ***** 2026-12-02 13:0x: G13 + G14 PASSED - VARYINGS AND TEXTURE SAMPLING WORK ON THE A618 *****
+Build 46865527891 (0156-0167). Photos: evidence/2026-12-02-g13g14-run-{1-bands,2-panels,3-log}.jpg. On screen:
+  G12 flat: ring 330 -> 908, fence 0x612d0001 after 0 us; lit 2016/4096, one colour 0xff804020, 0 other
+  G13 colour: 566 words, VS 96 FS 32; ring 908 -> 1486, fence 0x612d0002 after 0 us; lit 4096/4096;
+      corners TL 0xfffd0002 TR 0xff02fb02 BL 0xff0202fb BR 0xff0200fd centre 0xff7e0001; 4032 colour changes
+      along rows -> ***** INTERPOLATED COLOURS - VARYINGS FROM VS TO FS WORK *****
+  G14 texture: 581 words, VS 96 FS 32; ring 1486 -> 2079, rbbm_status 0x00ef0585, fence 0x612d0003 after 0 us;
+      lit 4096/4096; corners TL 0xff802020 TR 0xffe0e020 BL 0xff9820e0 BR 0xff9820e0 centre 0xff9020a0;
+      pixels that are texels 4096/4096, distinct texels used 10/16 (mask 0x137f) -> TEXTURED, SAMPLED
+  (the corner values are exactly g12gen's texels, e.g. 0xff802020 = texel (0,0), 0xffe0e020 = texel (3,3))
+  G5-a SMMU context after all three: fsr=0x400 (FORMAT=AArch64, no fault bits) - no GPU page faults.
+So on the a618: triangle rasterization, VS->FS varyings (smooth), a sampled texture with a nearest/clamp
+sampler from a descriptor in memory - the three things a compositor needs. Step 3 next: user-space submission
+(IOAccelerator + user client); templates: xVanTuring/Adreno610 "NativeAdreno" (MIT, a6xx a610, user-client ABI
+with Submit), hakios.adreno.c + hakios-metal (MIT, the encoder we already use).

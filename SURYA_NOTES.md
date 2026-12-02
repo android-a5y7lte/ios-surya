@@ -3377,3 +3377,20 @@ ours BIT31|0x28<<18|0x8a0.
 ## 0185 - the remaining mainline differences as boot-args (one kernel, quick boots)
 - sweetgxtop=1: boot rail vote = top level's vote (mainline). sweetfence=1: mainline a6xx AHB fence range.
 - With sweetgpulevel=1 the DCVS asks for 180 MHz (the boot level): separates "DCVS itself faults" from "800 MHz faults".
+
+### 2026-12-03 00:5x: the reference that settles the GPU clock - KGSL in surya's own kernel
+LineageOS/android_kernel_xiaomi_sm6150 (lineage-23.2): adreno-gpulist a618 (a618_gmu.bin); sdmmagpie-gpu.dtsi sets
+qcom,gpu-quirk-hfi-use-reg -> KGSL sends H2F_MSG_TEST and changes speed by a6xx_gmu_dcvs_nohfi (ACK_OPTION 0,
+FREQ_VOTE(idx, ATLEAST 3), BW_VOTE(0xFF) = 0xFF0FF, oob_dcvs 7 -> a615 family set bit 23 / ack 31 / clear 31,
+DCVS_RETURN) right after hfi_start ("Send DCVS level prior to reset"), at the DEFAULT level: initial-pwrlevel 7 of
+9 = 180 MHz. Higher levels come later from the governor with the GPU running. We asked 800 MHz at boot.
+Also: every boot since 2026-10-23 used cpus=6 = only the Cortex-A55s; the A76s (cpu 6-7) were never on. cpus=8
+booted fine on 10-23. And sweetfb_hz=60 (CPU copy to the panel); the panel is 120 Hz.
+
+## 0186 - GPU: KGSL's boot level, then ramp; CPU: OSM to the top on all domains
+- sweet_gpu_dcvs(level): exactly a6xx_gmu_dcvs_nohfi (BW 0xFF0FF). At HFI start: sweetgpuboot (default 1 = 180 MHz).
+  When the GPU is up (G10): ramp to sweetgpulevel (default top) if the boot request was acknowledged.
+- sweet_cpufreq() at SweetGPU::start: OSM l3 0x18321000, pwrcl 0x18323000 (cpu 0-5), perfcl 0x18325800 (cpu 6-7),
+  per-core DCVS_PERF_STATE_DESIRED 0x920+4n; sweetcpufreq=1 log, 2 A76 top, 3 all top; real clocks measured from
+  the cycle counters 0x9c0 ("SWEET CPUFREQ: ... measured N MHz").
+## 0187 - perf threads on the A76s first (ios-vayu 0156 scheduler hunk, mask 0xc0); sweetplace=0 turns it off.

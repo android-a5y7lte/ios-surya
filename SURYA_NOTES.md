@@ -3090,3 +3090,20 @@ tools/sweetgpu-test (built here like suryablur: clang -ffreestanding + ld64.lld 
 IOKit, ad-hoc signed; the binary is committed): runs the three G12-G14 draws from user space - allocates its
 own buffers, rebases every stream/table word that points into a kernel case buffer onto them, Submit, Wait,
 checks pixels as the kernel does. `sweetgpu-test [0|1|2]`.
+
+### ***** 2026-12-02 14:1x: USER SPACE DREW ON THE A618 - sweetgpu-test ALL PASS (3/3) *****
+Build 46871403050 (0156-0168), ARGS='sweetgpu=18 sweetzap=1 sweetusb=2' (USB net needs sweetusb=2 + the PC's
+tools/sweet-usbnet.sh; the plain GPU test boots had no network). Boot log: "user client published
+(SweetGPUUserClient: Info/Alloc/Submit/Wait, window 0x40080000, 512 KiB)". Over SSH, /var/root/sweetgpu-test:
+  Info 0x0: ready 1 chip 0x06010800 window 0x40080000 free 512 KiB fence 0
+  case 0 flat: buffers vs 0x40080000 fs 0x40084000 table 0x40088000 target 0x4008c000 stream 0x40090000,
+      7 addresses moved; Submit -> seq 1; Wait -> 0x0, fence 1; lit 2016/4096 one colour 0xff804020 -> PASS
+  case 1 colour: seq 2, fence 2; lit 4096, 4032 changes, corners = the kernel's G13 exactly -> PASS
+  case 2 texture: 12 addresses moved (incl. the texture descriptor); seq 3, fence 3; 4096 texels, 10/16 -> PASS
+  ALL PASS: 3 of 3 draws from user space passed
+So: IOBufferMemoryDescriptor buffers, write-combined, mapped into the GPU window and the process; the caller's
+words run through CP_INDIRECT_BUFFER; the bit-31 fence carries the submit's seq. The pictures are bit-identical
+to the kernel's G12-G14. One run used 60 of the 128 window slots (16 KiB per buffer, never reused): ~2 runs per
+boot until buffers can be freed (needs an SMMU TLB invalidate).
+Step 3 next: a Metal device for iOS - hakios-metal (route A; ios-vayu commits 3717d7d/c441dcc show HakiosMetal.bundle
+on SM8150) on top of this user client; first: Free + TLB invalidate, a bigger window, an IRQ for fences.

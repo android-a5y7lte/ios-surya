@@ -3145,3 +3145,11 @@ as on ios-vayu 3717d7d) expects from its kernel - implement that ABI on SweetGPU
   then CCU flush + bit-31 CACHE_FLUSH_TS. Timeouts are capped at 10 s (Turnip passes absolute times).
 - Test: `sweetgpu-test msm` (and `msm loop N`) runs the G12-G14 draws through HakiosGPU.
 - Next: ios-vayu's Turnip KMD adapter + HakiosMetal/SweetMetal2 with a618's chip id.
+
+## 0171 - room for Turnip: 480 MiB window, 4096 buffers, 1-based msm handles
+
+- User window 0x40400000-0x5E3FFFFF (240 L3 tables, L2[0x002..0x0f1]; the GMU's L2[0x100] stays clear),
+  4096 buffers; alloc/free now flush only the PTEs they touched.
+- HakiosGPU handles are 1-based (DRM's 0 = "no buffer"; Mesa and hakios agree); the map type is the handle.
+  SET_IOVA refused (one page table for every client), GET_OFFSET = handle << 32 as hakios, up to 128 cmds.
+- The scalar SweetGPUUserClient (sweetgpu-test without `msm`) keeps its 0-based handles.

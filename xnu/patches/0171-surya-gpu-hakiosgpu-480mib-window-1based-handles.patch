@@ -1,0 +1,167 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -3939,11 +3939,11 @@ sweet_gpu_g7_zap_and_submit(vm_offset_t core)
+  * 0x202..0x209), not the boot steps' L3. One lock serialises the ring and the tables.
+  */
+ #define SGU_VA_BASE       0x40400000u
+-#define SGU_L3_TABLES     8u                       /* 2 MiB each */
++#define SGU_L3_TABLES     240u                     /* 2 MiB each; 0171: 480 MiB, below the GMU's L2[0x100] */
+ #define SGU_UNIT          0x4000u                  /* allocation unit: one 16 KiB CPU page */
+-#define SGU_UNITS         (SGU_L3_TABLES * 0x200000u / SGU_UNIT)    /* 1024 */
++#define SGU_UNITS         (SGU_L3_TABLES * 0x200000u / SGU_UNIT)    /* 30720 */
+ #define SGU_FENCE_OFF     0x380u                   /* in the CP scratch page */
+-#define SGU_MAX_BUFFERS   256u
++#define SGU_MAX_BUFFERS   4096u                    /* 0171: Turnip makes many */
+ 
+ struct sgu_buffer {
+ 	IOBufferMemoryDescriptor *md;
+@@ -4102,7 +4102,7 @@ sgu_alloc(const void *owner, uint64_t size, uint64_t *handle, uint64_t *gpuva, u
+ 		}
+ 		l3[first * 4u + p] = (uint64_t)pa | PTE_CP | PTE_PAGE;
+ 	}
+-	to_memory(sgu_l3_kva, SGU_L3_TABLES * 0x1000u);
++	to_memory(sgu_l3_kva + (vm_offset_t)first * 32u, (vm_size_t)units * 32u);     /* 4 PTEs of 8 bytes a unit */
+ 	to_memory((vm_offset_t)md->getBytesNoCopy(), bytes);
+ 	sgu_mark(first, units, true);
+ 	sgu_buf[h].md = md;
+@@ -4125,7 +4125,7 @@ sgu_free_locked(uint32_t h)
+ 	for (uint32_t p = 0; p < b->units * 4u; p++) {
+ 		l3[b->first_unit * 4u + p] = 0;
+ 	}
+-	to_memory(sgu_l3_kva, SGU_L3_TABLES * 0x1000u);
++	to_memory(sgu_l3_kva + (vm_offset_t)b->first_unit * 32u, (vm_size_t)b->units * 32u);
+ 	sgu_tlb_invalidate();
+ 	sgu_mark(b->first_unit, b->units, false);
+ 	b->md->release();
+@@ -4379,6 +4379,14 @@ sgu_user_read(task_t task, uint64_t uaddr, void *dst, vm_size_t n)
+ /* GEM_SUBMIT's last fence for a buffer handle (for GEM_CPU_PREP). Array in the lock. */
+ static uint32_t sgu_bo_fence[SGU_MAX_BUFFERS];
+ 
++/* 0171: msm handles are 1-based as in DRM (0 is "no buffer" to Mesa) and as hakios gives them; the
++ * slot is handle - 1. Anything else maps to SGU_MAX_BUFFERS, which every check refuses. */
++static inline uint32_t
++sgu_hk_slot(uint32_t handle)
++{
++	return (handle == 0u || handle > SGU_MAX_BUFFERS) ? SGU_MAX_BUFFERS : handle - 1u;
++}
++
+ static IOReturn
+ sgu_get_param(uint32_t which, uint64_t *value)
+ {
+@@ -4431,7 +4439,7 @@ sgu_get_param(uint32_t which, uint64_t *value)
+ static IOReturn
+ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, uint32_t *fence_out)
+ {
+-	if (req->nr_cmds == 0 || req->nr_cmds > 64u || req->nr_bos > SGU_MAX_BUFFERS) {
++	if (req->nr_cmds == 0 || req->nr_cmds > 128u || req->nr_bos > SGU_MAX_BUFFERS) {
+ 		return kIOReturnBadArgument;
+ 	}
+ 	/* nr_bos may be 0 only if no cmd names a BO, which the checks below refuse; keep the allocation non-empty */
+@@ -4454,7 +4462,7 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 	IOLockLock(sgu_lock);
+ 	/* check every BO and CMD before writing to the ring */
+ 	for (uint32_t i = 0; i < req->nr_bos; i++) {
+-		uint32_t h = bos[i].handle;
++		uint32_t h = sgu_hk_slot(bos[i].handle);
+ 		if (h >= SGU_MAX_BUFFERS || sgu_buf[h].md == NULL || sgu_buf[h].owner != owner) {
+ 			ret = kIOReturnBadArgument;
+ 			goto unlock;
+@@ -4466,7 +4474,7 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 			ret = kIOReturnBadArgument;
+ 			goto unlock;
+ 		}
+-		uint32_t h = bos[cmds[i].submit_idx].handle;
++		uint32_t h = sgu_hk_slot(bos[cmds[i].submit_idx].handle);
+ 		uint64_t end = (uint64_t)cmds[i].submit_offset + cmds[i].size;
+ 		if (end > sgu_buf[h].units * SGU_UNIT) {
+ 			ret = kIOReturnBadArgument;
+@@ -4476,7 +4484,7 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 	seq = ++sgu_seq;
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	for (uint32_t i = 0; i < req->nr_cmds; i++) {
+-		uint32_t h = bos[cmds[i].submit_idx].handle;
++		uint32_t h = sgu_hk_slot(bos[cmds[i].submit_idx].handle);
+ 		uint64_t va = (uint64_t)SGU_VA_BASE + (uint64_t)sgu_buf[h].first_unit * SGU_UNIT + cmds[i].submit_offset;
+ 		uint32_t dw = cmds[i].size / 4u;
+ 		cp_emit(pm4_pkt7(0x3fu, 3));              /* CP_INDIRECT_BUFFER */
+@@ -4502,7 +4510,7 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 	for (uint32_t i = 0; i < req->nr_bos; i++) {
+ 		uint32_t fl = bos[i].flags;
+ 		if ((fl & (SGU_MSM_SUBMIT_BO_READ | SGU_MSM_SUBMIT_BO_WRITE)) != 0u) {
+-			sgu_bo_fence[bos[i].handle] = seq;
++			sgu_bo_fence[sgu_hk_slot(bos[i].handle)] = seq;
+ 		}
+ 	}
+ 	ret = kIOReturnSuccess;
+@@ -4541,7 +4549,8 @@ IOReturn
+ SweetGPUHakiosGPU::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
+ {
+ 	IOLockLock(sgu_lock);
+-	IOBufferMemoryDescriptor *b = (type < SGU_MAX_BUFFERS && sgu_buf[type].owner == this) ? sgu_buf[type].md : NULL;
++	const uint32_t slot = sgu_hk_slot(type);      /* the map type is the (1-based) handle */
++	IOBufferMemoryDescriptor *b = (slot < SGU_MAX_BUFFERS && sgu_buf[slot].owner == this) ? sgu_buf[slot].md : NULL;
+ 	if (b != NULL) {
+ 		b->retain();
+ 	}
+@@ -4588,24 +4597,27 @@ SweetGPUHakiosGPU::externalMethod(uint32_t selector, IOExternalMethodArguments *
+ 		uint64_t handle = 0, va = 0, sz = 0;
+ 		ret = sgu_alloc(this, r.gn.size, &handle, &va, &sz);
+ 		if (ret == kIOReturnSuccess) {
+-			r.gn.handle = (uint32_t)handle;
++			r.gn.handle = (uint32_t)handle + 1u;
+ 		}
+ 		break;
+ 	}
+ 	case 0x43: { /* GEM_INFO */
+-		if (r.gi.handle >= SGU_MAX_BUFFERS || sgu_buf[r.gi.handle].owner != this) {
++		const uint32_t slot = sgu_hk_slot(r.gi.handle);
++		if (slot >= SGU_MAX_BUFFERS || sgu_buf[slot].owner != this) {
+ 			ret = kIOReturnBadArgument;
+ 			break;
+ 		}
+ 		switch (r.gi.info) {
+ 		case SGU_MSM_INFO_GET_IOVA:
+-			r.gi.value = (uint64_t)SGU_VA_BASE + (uint64_t)sgu_buf[r.gi.handle].first_unit * SGU_UNIT;
++			r.gi.value = (uint64_t)SGU_VA_BASE + (uint64_t)sgu_buf[slot].first_unit * SGU_UNIT;
+ 			break;
+ 		case SGU_MSM_INFO_GET_OFFSET:
+-			r.gi.value = 0;
++			r.gi.value = (uint64_t)r.gi.handle << 32;  /* as hakios: nobody maps by it here */
+ 			break;
+ 		case SGU_MSM_INFO_SET_NAME:
+-		case SGU_MSM_INFO_SET_IOVA:                /* ours only */
++			break;
++		case SGU_MSM_INFO_SET_IOVA:                /* one page table for every client: addresses are ours */
++			ret = kIOReturnUnsupported;
+ 			break;
+ 		default:
+ 			ret = kIOReturnUnsupported;
+@@ -4613,11 +4625,12 @@ SweetGPUHakiosGPU::externalMethod(uint32_t selector, IOExternalMethodArguments *
+ 		break;
+ 	}
+ 	case 0x44: { /* GEM_CPU_PREP */
+-		if (r.cp.handle >= SGU_MAX_BUFFERS || sgu_buf[r.cp.handle].owner != this) {
++		const uint32_t slot = sgu_hk_slot(r.cp.handle);
++		if (slot >= SGU_MAX_BUFFERS || sgu_buf[slot].owner != this) {
+ 			ret = kIOReturnBadArgument;
+ 			break;
+ 		}
+-		uint32_t f = sgu_bo_fence[r.cp.handle];
++		uint32_t f = sgu_bo_fence[slot];
+ 		if (f == 0 || (r.cp.op & SGU_MSM_PREP_NOSYNC)) {
+ 			break;
+ 		}
+@@ -4648,9 +4661,10 @@ SweetGPUHakiosGPU::externalMethod(uint32_t selector, IOExternalMethodArguments *
+ 		break;
+ 	}
+ 	case 0x09: { /* DRM_GEM_CLOSE */
+-		ret = sgu_free(this, r.cl.handle);
++		const uint32_t slot = sgu_hk_slot(r.cl.handle);
++		ret = slot < SGU_MAX_BUFFERS ? sgu_free(this, slot) : kIOReturnBadArgument;
+ 		if (ret == kIOReturnSuccess) {
+-			sgu_bo_fence[r.cl.handle] = 0;
++			sgu_bo_fence[slot] = 0;
+ 		}
+ 		break;
+ 	}

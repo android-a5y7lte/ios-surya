@@ -3364,3 +3364,16 @@ mainline's a618_build_bw_table sends one "off" level WITH 3 DDR commands + 1 CNO
   wait 1, data 0x40000000 each).
 - H2F_MSG_GX_BW_PERF_VOTE removed. The DCVS register+OOB request stays at mainline's spot (after HFI start).
 - If the GPU still does not come up: sweetgpulevel=255 skips the speed request (0181 behaviour).
+
+### 2026-12-03 00:45: 0184 boot - BW table accepted, DCVS still faults the GMU
+cmd-db: SH0 0x5003c, MC0 0x50000, ACV 0x5000c (= mainline's a618_build_bw_table addresses), CN0 0x500a8. BW_VOTE_TBL
+acked err 0. DCVS OOB: TIMED OUT, intr_info 0x00800001 (CM3_FAULT), gpu OOB timed out -> no GPU.
+Mainline source checked (torvalds/linux master, a6xx_gmu.c): a618 is ADRENO_6XX_GEN1 -> legacy = true (HFI v1 +
+register DCVS: ACK_OPTION 0, PERF_SETTING 3<<28|idx, BW 0xff, OOB 23/31, RETURN) - what we send. fw_start: CM3_CFG
+0x4052 and HFI_SFR_ADDR chipid - we write both. Differences left: a6xx_gmu_gfx_rail_on votes the TOP level
+(gx_arc_votes[nr_gpu_freqs-1]) at boot, we vote ARC 2/2 (180 MHz); AHB_FENCE_RANGE_0 mainline a6xx = BIT31|0xa<<18|0xa0,
+ours BIT31|0x28<<18|0x8a0.
+
+## 0185 - the remaining mainline differences as boot-args (one kernel, quick boots)
+- sweetgxtop=1: boot rail vote = top level's vote (mainline). sweetfence=1: mainline a6xx AHB fence range.
+- With sweetgpulevel=1 the DCVS asks for 180 MHz (the boot level): separates "DCVS itself faults" from "800 MHz faults".

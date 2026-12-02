@@ -3030,3 +3030,20 @@ Kernel: 32 KiB WCOMB block mapped at those VAs (L3 slots 0x30-0x33, 0x40-0x43), 
 then CCU flush + bit-31 CACHE_FLUSH_TS fence 0x612d0001; CPU checks every target pixel (0 or one colour),
 prints a 32x16 ASCII picture, copies it 6x to the panel at (348,1400), holds 4 s. sweetg12=0 skips.
 FS colour from the fixture constants: (0.1255, 0.251, 0.502, 1.0) = RGBA8 (32,64,128,255) - a dark blue.
+
+### ***** 2026-12-02 12:4x: G12 PASSED - THE ADRENO 618 DREW ITS FIRST TRIANGLE (VS + FS RAN) *****
+Build 46771650378 (0156-0166). Photo: evidence/2026-12-02-g12-adreno618-first-triangle.jpg (RGB bands, then
+the 64x64 target shown 6x at (348,1400): lower-left half blue, upper-right the dark-grey background).
+On screen:
+  G11 flush timestamp after 2500 us (fence marker now written: 0165 works)
+  G12 first triangle: 566 stream words, table 8192 bytes, VS 64 FS 32 words; target 64x64 pitch 256 at 0x40040000
+  G12 submitted (ring 330 -> 908); ring idle RPTR=WPTR=908 rbbm_status=0x00c00005 cp_status1=0x81104106
+  G12 drained=1 fence 0x612d0001 after 0 us
+  G12 pixels drawn 2016/4096 (= 64*63/2: the half-square below the diagonal), colour 0xff804020 =
+      RGBA8 (32,64,128,255) exactly the FS constant, 0 of another value
+  ASCII picture = lower-left triangle -> ***** THE ADRENO 618 DREW ITS FIRST TRIANGLE *****
+So the whole 3D pipeline works on the a618 with hakios-metal's encoder output + a618 magic values:
+CP_SET_MODE/SET_DRAW_STATE/LOAD_STATE6 (indirect shader loads), VFD (no attributes), VS, VPC, GRAS
+rasterizer, FS, RB/CCU into a linear RGBA8 sysmem target, CCU flush, bit-31 fence.
+Next rungs: an interpolated-colour triangle (varyings), a textured quad (TEX/samplers), then a stream
+per frame from a user client (IOAccelerator / hakios-metal's Darwin path).

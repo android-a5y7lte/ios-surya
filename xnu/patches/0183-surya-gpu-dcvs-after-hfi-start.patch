@@ -1,0 +1,56 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -1263,6 +1263,8 @@ static uint32_t gx_votes[GPU_MAX_LEVELS], gx_khz[GPU_MAX_LEVELS];
+ static uint32_t cx_votes[MAX_CX_LEVELS], cx_khz[MAX_CX_LEVELS];
+ static unsigned gx_levels;
+ static uint32_t sweet_gpu_freq_mhz, sweet_gpu_freq_ok;    /* 0181/0182: the speed asked, and whether the GMU took it */
++static uint32_t sweet_gpu_dcvs_return = 0xffffffffu;      /* 0183: GMU_DCVS_RETURN after the request */
++static void sweet_gpu_set_freq(vm_offset_t g);
+ 
+ static unsigned
+ gx_vlvl(unsigned mhz)
+@@ -1879,8 +1881,10 @@ sweet_gpu_set_freq(vm_offset_t g)
+ 	}
+ 	wr(g, GMU_GMU2HOST_INTR_CLR, OOB_DCVS_ACK);
+ 	wr(g, GMU_HOST2GMU_INTR_SET, OOB_DCVS_ACK);       /* legacy clear: the ack bit */
++	sweet_gpu_dcvs_return = rd(g, GMU_DCVS_RETURN);
+ 	sweet_gpu_freq_mhz = gx_khz[level] / 1000u;
+ 	sweet_gpu_freq_ok = ok ? 1u : 0u;
++	sweet_gpu_dcvs_return = rd(g, GMU_DCVS_RETURN);
+ 	printf("SWEET GPU: freq: perf level %u of %u (%u MHz): DCVS OOB %s (intr_info 0x%08x), DCVS_RETURN 0x%x\n",
+ 	    level, gx_levels, gx_khz[level] / 1000u, ok ? "acknowledged" : "TIMED OUT", info, rd(g, GMU_DCVS_RETURN));
+ }
+@@ -1932,7 +1936,6 @@ sweet_gpu_g6a_core_oob(vm_offset_t g)
+ 	    before, after, after == 0x5a5a1234u ? "THE 3D CORE TAKES WRITES" : "write did not stick");
+ 	if (after == 0x5a5a1234u) {
+ 		printf("SWEET GPU: G6-a *** THE ADRENO 618 3D CORE IS POWERED AND ANSWERING *** Next: CP memory, SQE, zap.\n");
+-		sweet_gpu_set_freq(g);
+ 		sweet_gpu_g6b_cp(gpu);
+ 	}
+ }
+@@ -2603,6 +2606,12 @@ sweet_gpu_g4d_hfi(int stage) /* 0=G4d-c, 1=+G4d-d, 2=+G4d-e */
+ 								printf("SWEET GPU: freq: GX_BW_PERF_VOTE level %u of %u (%u MHz) %s\n", lvl,
+ 								    gx_levels, sweet_gpu_freq_mhz, sweet_gpu_freq_ok ? "acknowledged" : "NOT acknowledged");
+ 							}
++							/*
++							 * 0183: and the register way where mainline does it for the a618 (sc7180, legacy GMU):
++							 * a6xx_gmu_resume -> a6xx_hfi_start -> a6xx_gmu_set_initial_freq, BEFORE the gpu OOB.
++							 * 0179 asked after the gpu OOB (still held) and was never acknowledged (the core ran at 9.6 MHz).
++							 */
++							sweet_gpu_set_freq(g);
+ 							printf("SWEET GPU: %s *** a6xx_gmu_hfi_start COMPLETE - PERF_TBL, BW_VOTE_TBL and TEST all acknowledged. Next: core OOB + the CP ladder ***\n",
+ 							    stage_label);
+ 							if (stage >= 9) {
+@@ -4189,8 +4198,9 @@ sgu_stats_tick(void)
+ 	}
+ 	last_cyc = cyc;
+ 	last_t = now;
+-	printf("SWEET GPU: 5s: core cycles/us %llu (asked %u MHz, %s)\n", mhz, sweet_gpu_freq_mhz,
+-	    sweet_gpu_freq_ok == 2u ? "HFI vote acked" : sweet_gpu_freq_ok ? "DCVS OOB acked" : "not acked/not asked");
++	printf("SWEET GPU: 5s: core cycles/us %llu (asked %u MHz, %s, DCVS_RETURN 0x%x)\n", mhz, sweet_gpu_freq_mhz,
++	    sweet_gpu_freq_ok == 2u ? "HFI vote acked" : sweet_gpu_freq_ok ? "DCVS OOB acked" : "not acked/not asked",
++	    sweet_gpu_dcvs_return);
+ 	printf("SWEET GPU: 5s: fences seen %llu, after mean %llu us max %llu us | waits %llu mean %llu us max %llu us | polls %llu (%llu not done) | IOSleep(1) %llu mean %llu us max %llu us\n",
+ 	    sgu_st.done_n, sgu_st.done_n ? sgu_st.done_ns / sgu_st.done_n / 1000u : 0, sgu_st.done_max / 1000u,
+ 	    sgu_st.wait_n, sgu_st.wait_n ? sgu_st.wait_ns / sgu_st.wait_n / 1000u : 0, sgu_st.wait_max / 1000u,

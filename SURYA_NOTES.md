@@ -3340,3 +3340,13 @@ still 1.3-2.5 s after submission.
   bw 0xffffffff}. Boot log: "SWEET GPU: freq: GX_BW_PERF_VOTE level L of N (M MHz) acknowledged". 0179's OOB path
   only runs if this was not acknowledged.
 - 5 s line: "core cycles/us N" = CP perf counter 0 (low word) against mach time (clock-gated: busy share x clock).
+
+### 2026-12-02 23:57: 0182 - THE CORE RUNS AT 9.6 MHz
+"core cycles/us 9599 (asked 800 MHz, not acked)" every 5 s, independent of load: the cycle counter ticks at
+19.2 MHz / 2 - the a618 crawls at ~1% of its clock, which is the whole 1-2.5 s per frame. The HFI
+GX_BW_PERF_VOTE (id 30) was not acknowledged either. On this family the GMU sets the GX clock; nothing it took.
+
+## 0183 - DCVS request where mainline does it for the a618 (sc7180)
+- a6xx_gmu_resume: a6xx_hfi_start -> a6xx_gmu_set_initial_freq BEFORE the gpu OOB. sweet_gpu_set_freq (registers +
+  DCVS OOB) now runs right after H2F_MSG_TEST (after the HFI vote attempt), not after the gpu OOB.
+- DCVS_RETURN kept and printed in the 5 s line.

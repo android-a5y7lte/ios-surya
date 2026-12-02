@@ -3309,3 +3309,12 @@ table has only "off" (DDR not voted up). vayu needed both (0147: 585 MHz + DDR/S
   default; sweetgpulevel=N, 255 = skip), DCVS_BW_SETTING 0xff, OOB DCVS set bit 23 / ack 31 / clear 31,
   DCVS_RETURN logged: "SWEET GPU: freq: perf level L of N (M MHz): DCVS OOB acknowledged ...".
 - Still to do if needed: DDR/SH0 bandwidth levels in BW_VOTE_TBL (cmd-db BCM aux data).
+
+### 2026-12-02 22:50: 0179 boot - no faster ("slower than at the beginning")
+vktest fill+copy 36.10 ms again - that number is the CPU reading 1 MB back through write-combined memory, not
+the GPU clock. backboardd K lines: even 2-draw commits take 1-3 s commit-to-callback -> the delay is in
+completion, not GPU work. The 0179 freq line is before the usbnet log starts (dmesg empty); unknown if it took.
+
+## 0180 - timing: "SWEET GPU: 5s: fences seen N, after mean/max | waits | polls | IOSleep(1) mean/max"
+- submit time per seq; first observation of each fence (waits, already-done WAIT_FENCE) -> latency; blocking
+  waits and polls counted; every IOSleep(1) in the wait timed. Printed from the submit path every 5 s.

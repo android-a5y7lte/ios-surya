@@ -1,0 +1,135 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -80,6 +80,8 @@ extern "C" void pmap_set_cache_attributes(ppnum_t pn, unsigned int attr);
+ extern "C" ppnum_t pmap_find_phys(struct pmap *pmap, addr64_t va);
+ extern "C" struct pmap *get_task_pmap(task_t task);
+ extern "C" void flush_dcache64(addr64_t addr, unsigned length, int phys);
++extern "C" uint64_t mach_absolute_time(void);
++extern "C" void absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
+ /* osfmk/arm/memory_types.h: VM_MEM_NOT_CACHEABLE|VM_MEM_COHERENT. Not included
+  * directly because that header is not reachable from iokit. */
+ #define SURYA_VM_WIMG_WCOMB 0x6u
+@@ -4095,9 +4097,89 @@ sgu_tlb_invalidate(void)
+ 	}
+ }
+ 
++/*
++ * 0180: where a frame's time goes. Per 5 s, printed from the submit path: how long after its submission each fence
++ * was first seen done (GPU time + our detection), the blocking waits (count, time), polls, and how long one
++ * IOSleep(1) really sleeps here. Approximate (no lock): for reading, not for deciding.
++ */
++static IOReturn sgu_wait_seq_inner(uint32_t seq, uint64_t timeout_ms, uint32_t *fence_out);
++static uint64_t sgu_sub_at[256];
++static uint32_t sgu_seen;
++static struct {
++	uint64_t start, done_n, done_ns, done_max, wait_n, wait_ns, wait_max, poll_n, poll_miss, sleep_n, sleep_ns, sleep_max;
++} sgu_st;
++
++static uint64_t
++sgu_ns(uint64_t abs)
++{
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(abs, &ns);
++	return ns;
++}
++
++static void
++sgu_seen_up_to(uint32_t v)
++{
++	const uint64_t now = mach_absolute_time();
++	while ((int32_t)(v - sgu_seen) > 0) {
++		sgu_seen++;
++		const uint64_t at = sgu_sub_at[sgu_seen & 255u];
++		if (at != 0 && now > at) {
++			const uint64_t d = sgu_ns(now - at);
++			sgu_st.done_n++;
++			sgu_st.done_ns += d;
++			if (d > sgu_st.done_max) {
++				sgu_st.done_max = d;
++			}
++		}
++	}
++}
++
++static void
++sgu_stats_tick(void)
++{
++	const uint64_t now = mach_absolute_time();
++	if (sgu_st.start == 0) {
++		sgu_st.start = now;
++		return;
++	}
++	if (sgu_ns(now - sgu_st.start) < 5000000000ull) {
++		return;
++	}
++	printf("SWEET GPU: 5s: fences seen %llu, after mean %llu us max %llu us | waits %llu mean %llu us max %llu us | polls %llu (%llu not done) | IOSleep(1) %llu mean %llu us max %llu us\n",
++	    sgu_st.done_n, sgu_st.done_n ? sgu_st.done_ns / sgu_st.done_n / 1000u : 0, sgu_st.done_max / 1000u,
++	    sgu_st.wait_n, sgu_st.wait_n ? sgu_st.wait_ns / sgu_st.wait_n / 1000u : 0, sgu_st.wait_max / 1000u,
++	    sgu_st.poll_n, sgu_st.poll_miss,
++	    sgu_st.sleep_n, sgu_st.sleep_n ? sgu_st.sleep_ns / sgu_st.sleep_n / 1000u : 0, sgu_st.sleep_max / 1000u);
++	bzero(&sgu_st, sizeof(sgu_st));
++	sgu_st.start = now;
++}
++
+ /* wait for the fence to reach seq: a short spin, then 1 ms sleeps */
+ static IOReturn
+ sgu_wait_seq(uint32_t seq, uint64_t timeout_ms, uint32_t *fence_out)
++{
++	const uint64_t began = mach_absolute_time();
++	IOReturn r = sgu_wait_seq_inner(seq, timeout_ms, fence_out);
++	const uint64_t d = sgu_ns(mach_absolute_time() - began);
++	if (r == kIOReturnSuccess) {
++		sgu_seen_up_to(*fence_out);
++	}
++	if (timeout_ms == 0) {
++		sgu_st.poll_n++;
++		sgu_st.poll_miss += r == kIOReturnSuccess ? 0u : 1u;
++	} else {
++		sgu_st.wait_n++;
++		sgu_st.wait_ns += d;
++		if (d > sgu_st.wait_max) {
++			sgu_st.wait_max = d;
++		}
++	}
++	return r;
++}
++
++static IOReturn
++sgu_wait_seq_inner(uint32_t seq, uint64_t timeout_ms, uint32_t *fence_out)
+ {
+ 	if (timeout_ms > 10000u) {
+ 		timeout_ms = 10000u;
+@@ -4112,7 +4194,14 @@ sgu_wait_seq(uint32_t seq, uint64_t timeout_ms, uint32_t *fence_out)
+ 		IODelay(20);
+ 	}
+ 	for (uint64_t ms = 0; ms < timeout_ms; ms++) {
++		const uint64_t s0 = mach_absolute_time();
+ 		IOSleep(1);
++		const uint64_t sd = sgu_ns(mach_absolute_time() - s0);
++		sgu_st.sleep_n++;
++		sgu_st.sleep_ns += sd;
++		if (sd > sgu_st.sleep_max) {
++			sgu_st.sleep_max = sd;
++		}
+ 		v = sgu_fence_read();
+ 		if ((int32_t)(v - seq) >= 0) {
+ 			*fence_out = v;
+@@ -4733,6 +4822,8 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 		}
+ 	}
+ 	seq = ++sgu_seq;
++	sgu_sub_at[seq & 255u] = mach_absolute_time();
++	sgu_stats_tick();
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	for (uint32_t i = 0; i < req->nr_cmds; i++) {
+ 		uint32_t h = sgu_hk_slot(bos[cmds[i].submit_idx].handle);
+@@ -4908,6 +4999,8 @@ SweetGPUHakiosGPU::externalMethod(uint32_t selector, IOExternalMethodArguments *
+ 			break;
+ 		}
+ 		if ((int32_t)(cur - r.wf.fence) >= 0) {
++			sgu_seen_up_to(cur);                 /* 0180 */
++			sgu_st.poll_n++;
+ 			break;
+ 		}
+ 		uint64_t ms = (uint64_t)r.wf.timeout.sec * 1000u + (uint64_t)r.wf.timeout.nsec / 1000000u;

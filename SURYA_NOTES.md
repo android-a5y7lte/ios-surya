@@ -3329,3 +3329,14 @@ confirmed - its line is before the usbnet log), DDR/bus bandwidth (BW table "off
 - RBBM_PERFCTR_CNTL 1, CP_PERFCTR_CP_SEL_0 = PERF_CP_ALWAYS_COUNT (0) at G6-b; every 5 s: RBBM_PERFCTR_CP_0
   (0x400/0x401) against CP_ALWAYS_ON_COUNTER (0x980/0x981, 19.2 MHz) -> "SWEET GPU: 5s: core clock N MHz (asked
   M MHz, acked)".
+
+### 2026-12-02 23:32: 0181 - the clock request was never taken
+"core clock 0 MHz (asked 800 MHz, not acked/not asked) ... aon 0x10e672": 0179's DCVS register+OOB request (mainline's
+legacy path) got no ack, and CP_ALWAYS_ON_COUNTER (0x980) does not tick here (the 0 MHz is the measurement). Fences
+still 1.3-2.5 s after submission.
+
+## 0182 - the speed by HFI, as KGSL and hakios: H2F_MSG_GX_BW_PERF_VOTE (id 30)
+- Sent right after H2F_MSG_TEST: {hdr, ack_type 1 (block), freq = PERF_TBL index (top; sweetgpulevel=N, 255 skip),
+  bw 0xffffffff}. Boot log: "SWEET GPU: freq: GX_BW_PERF_VOTE level L of N (M MHz) acknowledged". 0179's OOB path
+  only runs if this was not acknowledged.
+- 5 s line: "core cycles/us N" = CP perf counter 0 (low word) against mach time (clock-gated: busy share x clock).

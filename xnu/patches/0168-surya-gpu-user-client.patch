@@ -1,17 +1,18 @@
 diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
 --- a/iokit/Kernel/arm/SweetGPU.cpp
 +++ b/iokit/Kernel/arm/SweetGPU.cpp
-@@ -62,6 +62,9 @@
+@@ -62,6 +62,10 @@
  #if defined(ARM64_BOARD_CONFIG_SWEET)
  #include <IOKit/IOService.h>
  #include <IOKit/IOLib.h>
 +#include <IOKit/IOUserClient.h>
++#include <IOKit/IOKitKeys.h>
 +#include <IOKit/IOBufferMemoryDescriptor.h>
 +#include <IOKit/IOLocks.h>
  #include <pexpert/pexpert.h>
  #include <pexpert/device_tree.h>
  #include <libkern/crypto/sha2.h>
-@@ -1456,6 +1459,10 @@ sweet_gpu_g5b_dcvs_read(void)
+@@ -1456,6 +1460,10 @@ sweet_gpu_g5b_dcvs_read(void)
  
  static vm_offset_t cp_block_kva;        /* L3 + ring + SQE + scratch */
  static uint32_t cp_wptr;                /* dwords written into the ring */
@@ -22,7 +23,7 @@ diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
  
  static uint32_t
  cp_rd(vm_offset_t core, uint32_t word)
-@@ -3575,6 +3582,8 @@ sweet_gpu_g7_zap_and_submit(vm_offset_t core)
+@@ -3575,6 +3583,8 @@ sweet_gpu_g7_zap_and_submit(vm_offset_t core)
  	printf("SWEET GPU: G10 destination matched %u/%u bytes\n", g10_match, g10_width);
  	if (g10_drained && g10_match == g10_width) {
  		printf("SWEET GPU: G10 ***** ADRENO 618 EXECUTED A REAL 2D BLIT - PIXELS VERIFIED *****\n");
@@ -31,7 +32,7 @@ diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
  		/* 0163 (G11): the 2D engine's solid fill, straight into the panel's memory. The ABL
  		 * splash framebuffer (0x9c000000, 1080x2400, 4320-byte rows, a8r8g8b8 = BGRA in memory)
  		 * is what the DSI video-mode panel scans out; nothing copies into it until backboardd's
-@@ -3910,6 +3919,220 @@ sweet_gpu_g7_zap_and_submit(vm_offset_t core)
+@@ -3910,6 +3920,220 @@ sweet_gpu_g7_zap_and_submit(vm_offset_t core)
  }
  
  
@@ -252,7 +253,7 @@ diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
  bool
  SweetGPU::start(IOService *provider)
  {
-@@ -3988,6 +4211,16 @@ SweetGPU::start(IOService *provider)
+@@ -3988,6 +4212,16 @@ SweetGPU::start(IOService *provider)
  		if (stage > 9) { stage = 9; }
  		sweet_gpu_g4d_hfi(stage);
  	}

@@ -1,0 +1,461 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -4274,6 +4274,441 @@ SweetGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
+ }
+ 
+ /* at publish: our own eight L3 tables under the shared L2 */
++/*
++ * 0170: SweetGPUHakiosGPU - the same user window, offered through the msm_drm ABI Linux's kernel
++ * gives freedreno. HakiosMetal.bundle (hakios-metal/plugin/src/iokit_transport.cpp) and ios-vayu's
++ * Turnip Darwin KMD both open "HakiosGPU" and talk struct calls whose selector is the Linux UAPI
++ * number (msm_drm.h). This client is the kernel side of that: it sits on top of the same sgu_*
++ * allocator the scalar client uses (one ring, one lock, one window), so a boot can run
++ * sweetgpu-test alongside a Metal app. Reached through the HakiosGPU nub class below (any type).
++ *
++ * Selectors served (enough for Turnip's init + submit; the rest are stubbed to KERN_SUCCESS so
++ * their harmless calls in init do not fail):
++ *   0x40 GET_PARAM   chip id, timestamp, gmem base/size (a618); the rest -> ENOSYS
++ *   0x42 GEM_NEW     Alloc; handle is the sgu one
++ *   0x43 GEM_INFO    GET_IOVA returns sgu's gpu va; SET_NAME/MADV accepted
++ *   0x44 GEM_CPU_PREP waits for the GPU on the buffer's last fence (NOSYNC: no wait)
++ *   0x45 GEM_CPU_FINI no-op (nothing cache-flushes here: WCOMB)
++ *   0x46 GEM_SUBMIT  parses the BO + cmd arrays, emits CP_INDIRECT_BUFFER per cmd, fences at the end
++ *   0x47 WAIT_FENCE  sgu_wait_seq
++ *   0x09 GEM_CLOSE   sgu_free
++ *   0x4a QUEUE_NEW   one queue (id 0); accept any priority
++ *   0x4b QUEUE_CLOSE no-op
++ *   0x48 MADVISE     retained = 1 (never reclaims)
++ * Not yet: HAKIOS_SURFACE (0x7e), HAKIOS_HOST (0x7c), SUBMIT_QUEUE_QUERY (0x4c), SET_PARAM (0x41).
++ * The scalar client's seq space is shared: hakios-metal's fences and sweetgpu-test's are the same
++ * counter, Wait waits for whichever was most recent.
++ */
++
++/* msm_drm.h layout (same bytes as struct hk_msm_* in ios-vayu/userland/turnip/patches/0102-vayu-hakios-gpu-kmd.patch;
++ * hakios: components/metal/plugin/include/hakios-metal/gpu.hpp; Linux: include/uapi/drm/msm_drm.h) */
++struct sgu_msm_timespec { int64_t sec, nsec; };
++struct sgu_msm_param { uint32_t pipe, param; uint64_t value; uint32_t len, pad; };
++struct sgu_msm_gem_new { uint64_t size; uint32_t flags, handle; };
++struct sgu_msm_gem_info { uint32_t handle, info; uint64_t value; uint32_t len, pad; };
++struct sgu_msm_gem_cpu_prep { uint32_t handle, op; struct sgu_msm_timespec timeout; };
++struct sgu_msm_submit_bo { uint32_t flags, handle; uint64_t presumed; };
++struct sgu_msm_submit_cmd { uint32_t type, submit_idx, submit_offset, size, pad, nr_relocs; uint64_t relocs; };
++struct sgu_msm_gem_submit {
++	uint32_t flags, fence, nr_bos, nr_cmds;
++	uint64_t bos, cmds;
++	int32_t fence_fd;
++	uint32_t queueid;
++	uint64_t in_syncobjs, out_syncobjs;
++	uint32_t nr_in_syncobjs, nr_out_syncobjs, syncobj_stride, pad;
++};
++struct sgu_msm_wait_fence { uint32_t fence, flags; struct sgu_msm_timespec timeout; uint32_t queueid; };
++struct sgu_msm_gem_madvise { uint32_t handle, madv, retained; };
++struct sgu_msm_submitqueue { uint32_t flags, prio, id; };
++struct sgu_drm_gem_close { uint32_t handle, pad; };
++
++#define SGU_MSM_INFO_GET_OFFSET  0u
++#define SGU_MSM_INFO_GET_IOVA    1u
++#define SGU_MSM_INFO_SET_NAME    2u
++#define SGU_MSM_INFO_SET_IOVA    4u
++#define SGU_MSM_SUBMIT_CMD_BUF   1u
++#define SGU_MSM_PREP_NOSYNC      0x04u
++#define SGU_MSM_SUBMIT_BO_READ   0x1u
++#define SGU_MSM_SUBMIT_BO_WRITE  0x2u
++
++/* kParam* from hakios-metal/include/hakios-metal/gpu.hpp */
++#define SGU_MSM_PARAM_GPU_ID        1u
++#define SGU_MSM_PARAM_GMEM_SIZE     2u
++#define SGU_MSM_PARAM_CHIP_ID       3u
++#define SGU_MSM_PARAM_MAX_FREQ      4u
++#define SGU_MSM_PARAM_TIMESTAMP     5u
++#define SGU_MSM_PARAM_GMEM_BASE     6u
++#define SGU_MSM_PARAM_PRIORITIES    7u
++#define SGU_MSM_PARAM_PP_PGTABLE    8u
++#define SGU_MSM_PARAM_FAULTS        9u
++#define SGU_MSM_PARAM_SUSPENDS     10u
++#define SGU_MSM_PARAM_HIGHEST_BANK_BIT 0x10u
++#define SGU_MSM_PARAM_RAYTRACING   0x11u
++#define SGU_MSM_PARAM_UBWC_SWIZZLE 0x12u
++#define SGU_MSM_PARAM_MACROTILE_MODE 0x13u
++
++class SweetGPUHakiosGPU : public IOUserClient {
++	OSDeclareDefaultStructors(SweetGPUHakiosGPU);
++public:
++	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++	    IOExternalMethodDispatch *dispatch, OSObject *target, void *reference) APPLE_KEXT_OVERRIDE;
++	IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) APPLE_KEXT_OVERRIDE;
++	task_t owner_task;                         /* set by HakiosGPU::newUserClient; submit reads its arrays */
++};
++OSDefineMetaClassAndStructors(SweetGPUHakiosGPU, IOUserClient);
++
++/* 0170: copy n bytes from the client's address space without copyin (not declared for iokit/Kernel) */
++static bool
++sgu_user_read(task_t task, uint64_t uaddr, void *dst, vm_size_t n)
++{
++	if (n == 0) return true;
++	if (task == NULL || uaddr == 0) return false;
++	IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange((mach_vm_address_t)uaddr, (mach_vm_size_t)n,
++	    kIODirectionOut, task);
++	if (md == NULL) return false;
++	bool ok = false;
++	if (md->prepare() == kIOReturnSuccess) {
++		ok = md->readBytes(0, dst, n) == n;
++		md->complete();
++	}
++	md->release();
++	return ok;
++}
++
++/* GEM_SUBMIT's last fence for a buffer handle (for GEM_CPU_PREP). Array in the lock. */
++static uint32_t sgu_bo_fence[SGU_MAX_BUFFERS];
++
++static IOReturn
++sgu_get_param(uint32_t which, uint64_t *value)
++{
++	switch (which) {
++	case SGU_MSM_PARAM_GPU_ID:
++		*value = 618;                 /* Mesa maps this to the fd_dev row; a618 */
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_CHIP_ID:
++		*value = 0x06010800ull;       /* (speed bin above would be 0x..00000000 - unknown here) */
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_GMEM_SIZE:
++		*value = 0x80000ull;          /* 512 KiB on a618 (G9 wrote it, G10's blit verified it) */
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_GMEM_BASE:
++		*value = 0x100000ull;
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_TIMESTAMP:
++		*value = sgu_fence_read();     /* not the GPU's counter - best we have without an IRQ */
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_PRIORITIES:
++		*value = 1;                    /* one queue */
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_FAULTS:
++	case SGU_MSM_PARAM_SUSPENDS:
++		*value = 0;
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_MAX_FREQ:
++		*value = 0;
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_PP_PGTABLE:
++		*value = 1;                    /* per-process page tables (we hand out GPU VAs ourselves) */
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_HIGHEST_BANK_BIT:
++		*value = 14;                   /* a618 freedreno dev_info */
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_UBWC_SWIZZLE:
++		*value = 6;                    /* a618 */
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_MACROTILE_MODE:
++		*value = 1;                    /* a618 */
++		return kIOReturnSuccess;
++	case SGU_MSM_PARAM_RAYTRACING:
++		*value = 0;
++		return kIOReturnSuccess;
++	default:
++		return kIOReturnUnsupported;
++	}
++}
++
++static IOReturn
++sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, uint32_t *fence_out)
++{
++	if (req->nr_cmds == 0 || req->nr_cmds > 64u || req->nr_bos > SGU_MAX_BUFFERS) {
++		return kIOReturnBadArgument;
++	}
++	/* nr_bos may be 0 only if no cmd names a BO, which the checks below refuse; keep the allocation non-empty */
++	const vm_size_t bos_bytes = (req->nr_bos ? req->nr_bos : 1u) * sizeof(struct sgu_msm_submit_bo);
++	const vm_size_t cmds_bytes = req->nr_cmds * sizeof(struct sgu_msm_submit_cmd);
++	struct sgu_msm_submit_bo *bos = (struct sgu_msm_submit_bo *)IOMalloc(bos_bytes);
++	struct sgu_msm_submit_cmd *cmds = (struct sgu_msm_submit_cmd *)IOMalloc(cmds_bytes);
++	IOReturn ret = kIOReturnVMError;
++	uint32_t seq = 0;
++	if (bos == NULL || cmds == NULL) {
++		ret = kIOReturnNoMemory;
++		goto out;
++	}
++	if (req->nr_bos != 0 && !sgu_user_read(task, req->bos, bos, req->nr_bos * sizeof(*bos))) {
++		goto out;
++	}
++	if (!sgu_user_read(task, req->cmds, cmds, req->nr_cmds * sizeof(*cmds))) {
++		goto out;
++	}
++	IOLockLock(sgu_lock);
++	/* check every BO and CMD before writing to the ring */
++	for (uint32_t i = 0; i < req->nr_bos; i++) {
++		uint32_t h = bos[i].handle;
++		if (h >= SGU_MAX_BUFFERS || sgu_buf[h].md == NULL || sgu_buf[h].owner != owner) {
++			ret = kIOReturnBadArgument;
++			goto unlock;
++		}
++	}
++	for (uint32_t i = 0; i < req->nr_cmds; i++) {
++		if (cmds[i].type != SGU_MSM_SUBMIT_CMD_BUF || cmds[i].submit_idx >= req->nr_bos ||
++		    (cmds[i].size & 3u) != 0 || cmds[i].size > 0x400000u) {
++			ret = kIOReturnBadArgument;
++			goto unlock;
++		}
++		uint32_t h = bos[cmds[i].submit_idx].handle;
++		uint64_t end = (uint64_t)cmds[i].submit_offset + cmds[i].size;
++		if (end > sgu_buf[h].units * SGU_UNIT) {
++			ret = kIOReturnBadArgument;
++			goto unlock;
++		}
++	}
++	seq = ++sgu_seq;
++	__asm__ volatile ("dsb sy" ::: "memory");
++	for (uint32_t i = 0; i < req->nr_cmds; i++) {
++		uint32_t h = bos[cmds[i].submit_idx].handle;
++		uint64_t va = (uint64_t)SGU_VA_BASE + (uint64_t)sgu_buf[h].first_unit * SGU_UNIT + cmds[i].submit_offset;
++		uint32_t dw = cmds[i].size / 4u;
++		cp_emit(pm4_pkt7(0x3fu, 3));              /* CP_INDIRECT_BUFFER */
++		cp_emit((uint32_t)va);
++		cp_emit((uint32_t)(va >> 32));
++		cp_emit(dw);
++	}
++	cp_emit(pm4_pkt7(38u, 0));                     /* CP_WAIT_FOR_IDLE */
++	cp_emit(pm4_pkt7(GPU_CP_EVENT_WRITE, 4));
++	cp_emit(0x4000001du);                          /* PC_CCU_FLUSH_COLOR_TS */
++	cp_emit(CP_VA_SCRATCH + 0x300u);
++	cp_emit(0);
++	cp_emit(0);
++	cp_emit(pm4_pkt7(GPU_CP_EVENT_WRITE, 4));
++	cp_emit(GPU_CP_EVENT_WRITE_IRQ | GPU_CP_CACHE_FLUSH_TS);
++	cp_emit(CP_VA_SCRATCH + SGU_FENCE_OFF);
++	cp_emit(0);
++	cp_emit(seq);
++	cp_emit(pm4_pkt7(38u, 0));
++	to_memory(cp_block_kva + CP_BLK_RING, CP_RING_BYTES);
++	cp_wr(sweet_gpu_core, A6XX_CP_RB_WPTR, cp_wptr);
++	/* a buffer the GPU is reading or writing now has this fence as its last */
++	for (uint32_t i = 0; i < req->nr_bos; i++) {
++		uint32_t fl = bos[i].flags;
++		if ((fl & (SGU_MSM_SUBMIT_BO_READ | SGU_MSM_SUBMIT_BO_WRITE)) != 0u) {
++			sgu_bo_fence[bos[i].handle] = seq;
++		}
++	}
++	ret = kIOReturnSuccess;
++unlock:
++	IOLockUnlock(sgu_lock);
++	*fence_out = seq;
++out:
++	if (bos != NULL) IOFree(bos, bos_bytes);
++	if (cmds != NULL) IOFree(cmds, cmds_bytes);
++	return ret;
++}
++
++IOReturn
++SweetGPUHakiosGPU::clientClose(void)
++{
++	uint32_t fence = 0;
++	(void)sgu_wait_seq(sgu_seq, 1000, &fence);
++	unsigned n = 0;
++	IOLockLock(sgu_lock);
++	for (uint32_t i = 0; i < SGU_MAX_BUFFERS; i++) {
++		if (sgu_buf[i].md != NULL && sgu_buf[i].owner == this) {
++			sgu_free_locked(i);
++			sgu_bo_fence[i] = 0;
++			n++;
++		}
++	}
++	IOLockUnlock(sgu_lock);
++	if (n) {
++		printf("SWEET GPU: HakiosGPU client closed, %u buffers freed\n", n);
++	}
++	terminate();
++	return kIOReturnSuccess;
++}
++
++IOReturn
++SweetGPUHakiosGPU::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
++{
++	IOLockLock(sgu_lock);
++	IOBufferMemoryDescriptor *b = (type < SGU_MAX_BUFFERS && sgu_buf[type].owner == this) ? sgu_buf[type].md : NULL;
++	if (b != NULL) {
++		b->retain();
++	}
++	IOLockUnlock(sgu_lock);
++	if (b == NULL) {
++		return kIOReturnBadArgument;
++	}
++	*memory = b;
++	*options = 0;
++	return kIOReturnSuccess;
++}
++
++IOReturn
++SweetGPUHakiosGPU::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++    __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
++{
++	if (!sweet_gpu_ready || sgu_l3_kva == 0) {
++		return kIOReturnNotReady;
++	}
++	if (args->structureInput == NULL || args->structureInputSize > 256u) {
++		return kIOReturnBadArgument;
++	}
++	/* one buffer serves input + output; hakios does it that way (IOConnectCallStructMethod) */
++	union {
++		struct sgu_msm_param param;
++		struct sgu_msm_gem_new gn;
++		struct sgu_msm_gem_info gi;
++		struct sgu_msm_gem_cpu_prep cp;
++		struct sgu_msm_gem_submit gs;
++		struct sgu_msm_wait_fence wf;
++		struct sgu_msm_gem_madvise md;
++		struct sgu_msm_submitqueue q;
++		struct sgu_drm_gem_close cl;
++	} r;
++	bzero(&r, sizeof(r));
++	memcpy(&r, args->structureInput, args->structureInputSize);
++	IOReturn ret = kIOReturnSuccess;
++	switch (selector) {
++	case 0x40: { /* GET_PARAM */
++		ret = sgu_get_param(r.param.param, &r.param.value);
++		break;
++	}
++	case 0x42: { /* GEM_NEW */
++		uint64_t handle = 0, va = 0, sz = 0;
++		ret = sgu_alloc(this, r.gn.size, &handle, &va, &sz);
++		if (ret == kIOReturnSuccess) {
++			r.gn.handle = (uint32_t)handle;
++		}
++		break;
++	}
++	case 0x43: { /* GEM_INFO */
++		if (r.gi.handle >= SGU_MAX_BUFFERS || sgu_buf[r.gi.handle].owner != this) {
++			ret = kIOReturnBadArgument;
++			break;
++		}
++		switch (r.gi.info) {
++		case SGU_MSM_INFO_GET_IOVA:
++			r.gi.value = (uint64_t)SGU_VA_BASE + (uint64_t)sgu_buf[r.gi.handle].first_unit * SGU_UNIT;
++			break;
++		case SGU_MSM_INFO_GET_OFFSET:
++			r.gi.value = 0;
++			break;
++		case SGU_MSM_INFO_SET_NAME:
++		case SGU_MSM_INFO_SET_IOVA:                /* ours only */
++			break;
++		default:
++			ret = kIOReturnUnsupported;
++		}
++		break;
++	}
++	case 0x44: { /* GEM_CPU_PREP */
++		if (r.cp.handle >= SGU_MAX_BUFFERS || sgu_buf[r.cp.handle].owner != this) {
++			ret = kIOReturnBadArgument;
++			break;
++		}
++		uint32_t f = sgu_bo_fence[r.cp.handle];
++		if (f == 0 || (r.cp.op & SGU_MSM_PREP_NOSYNC)) {
++			break;
++		}
++		uint64_t ms = (uint64_t)r.cp.timeout.sec * 1000u + (uint64_t)r.cp.timeout.nsec / 1000000u;
++		uint32_t fence = 0;
++		ret = sgu_wait_seq(f, ms, &fence);
++		break;
++	}
++	case 0x45: /* GEM_CPU_FINI */
++		break;
++	case 0x46: { /* GEM_SUBMIT */
++		uint32_t seq = 0;
++		ret = sgu_hk_submit(this, owner_task, &r.gs, &seq);
++		r.gs.fence = seq;
++		break;
++	}
++	case 0x47: { /* WAIT_FENCE */
++		uint32_t cur = sgu_fence_read();
++		if ((int32_t)(r.wf.fence - sgu_seq) > 0) {
++			ret = kIOReturnBadArgument;
++			break;
++		}
++		if ((int32_t)(cur - r.wf.fence) >= 0) {
++			break;
++		}
++		uint64_t ms = (uint64_t)r.wf.timeout.sec * 1000u + (uint64_t)r.wf.timeout.nsec / 1000000u;
++		ret = sgu_wait_seq(r.wf.fence, ms, &cur);
++		break;
++	}
++	case 0x09: { /* DRM_GEM_CLOSE */
++		ret = sgu_free(this, r.cl.handle);
++		if (ret == kIOReturnSuccess) {
++			sgu_bo_fence[r.cl.handle] = 0;
++		}
++		break;
++	}
++	case 0x4a: /* SUBMIT_QUEUE_NEW */
++		r.q.id = 0;
++		break;
++	case 0x4b: /* SUBMIT_QUEUE_CLOSE */
++		break;
++	case 0x48: /* MADVISE */
++		r.md.retained = 1;
++		break;
++	default:
++		return kIOReturnUnsupported;
++	}
++	/* always copy r back: input and output share the buffer (as hakios does) */
++	size_t out = args->structureOutputSize < sizeof(r) ? args->structureOutputSize : sizeof(r);
++	if (args->structureOutput != NULL && out > 0) {
++		memcpy(args->structureOutput, &r, out);
++	}
++	return ret;
++}
++
++/*
++ * 0170: the HakiosGPU nub. IOServiceMatching("HakiosGPU") matches the class name, so it has to be a
++ * class of that name; both clients IOServiceOpen it with type 0 and expect the msm_drm struct ABI.
++ */
++class HakiosGPU : public IOService {
++	OSDeclareDefaultStructors(HakiosGPU);
++public:
++	IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, IOUserClient **handler) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(HakiosGPU, IOService);
++
++IOReturn
++HakiosGPU::newUserClient(task_t owningTask, void *securityID, UInt32 type, IOUserClient **handler)
++{
++	if (handler == NULL) return kIOReturnBadArgument;
++	SweetGPUHakiosGPU *c = new SweetGPUHakiosGPU;
++	if (c == NULL) return kIOReturnNoMemory;
++	c->owner_task = owningTask;
++	if (!c->initWithTask(owningTask, securityID, type, NULL)) {
++		c->release();
++		return kIOReturnError;
++	}
++	if (!c->attach(this)) {
++		c->release();
++		return kIOReturnError;
++	}
++	if (!c->start(this)) {
++		c->detach(this);
++		c->release();
++		return kIOReturnError;
++	}
++	*handler = c;
++	return kIOReturnSuccess;
++}
++
+ static bool
+ sgu_window_init(void)
+ {
+@@ -4391,6 +4826,15 @@ SweetGPU::start(IOService *provider)
+ 		registerService();
+ 		printf("SWEET GPU: user client published (SweetGPUUserClient: Info/Alloc/Submit/Wait/Free, window 0x%08x, %u MiB)\n",
+ 		    SGU_VA_BASE, SGU_UNITS * SGU_UNIT / (1024u * 1024u));
++		/* 0170: a second service beside us called HakiosGPU: hakios-metal and ios-vayu's Turnip Darwin KMD
++		 * do IOServiceMatching("HakiosGPU"); its newUserClient hands out SweetGPUHakiosGPU. */
++		HakiosGPU *hk = new HakiosGPU;
++		if (hk != NULL && hk->init() && hk->attach(this)) {
++			hk->registerService();
++			printf("SWEET GPU: HakiosGPU service published (msm_drm struct calls -> SweetGPUHakiosGPU)\n");
++		} else if (hk != NULL) {
++			hk->release();
++		}
+ 	}
+ 	return true;
+ }

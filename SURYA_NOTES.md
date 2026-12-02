@@ -3129,3 +3129,19 @@ So Free's PTE clear + TLBIASID/TLBSYNC on the CP context works (a stale TLB entr
 read from the previous round's pages), freeing returns every unit, fences advance per submit, Wait sleeps.
 Next (step 3 proper): a Metal device. First find which kernel ABI hakios-metal's Darwin side (HakiosMetal.bundle,
 as on ios-vayu 3717d7d) expects from its kernel - implement that ABI on SweetGPU or adapt the bundle to ours.
+
+## 0170 - HakiosGPU msm_drm user client (the "vayu route" foundation)
+
+- A `HakiosGPU` IOService nub is published beside SweetGPU. `IOServiceMatching("HakiosGPU")` matches by
+  class name, so the nub is a real class of that name; its `newUserClient` (any type - both hakios-metal's
+  plugin and ios-vayu's Turnip Darwin KMD open type 0) returns `SweetGPUHakiosGPU`.
+- Struct calls, selector = Linux msm_drm ioctl number: 0x40 GET_PARAM (GPU_ID 618, CHIP_ID 0x06010800,
+  GMEM 512 KiB @ 0x100000, TIMESTAMP = last fence, HIGHEST_BANK_BIT 14, UBWC_SWIZZLE 6, MACROTILE 1),
+  0x42 GEM_NEW, 0x43 GEM_INFO (GET_IOVA / GET_OFFSET), 0x09 GEM_CLOSE, 0x44/0x45 CPU_PREP/FINI,
+  0x46 GEM_SUBMIT, 0x47 WAIT_FENCE, 0x48 MADVISE, 0x4a/0x4b SUBMITQUEUE_NEW/CLOSE.
+  `IOConnectMapMemory64(type = handle)` maps a BO. Same 16 MiB window, lock and fence as 0169.
+- GEM_SUBMIT: BO and cmd arrays read from the caller with IOMemoryDescriptor::withAddressRange (no copyin in
+  iokit/Kernel); every BO must be the caller's, every CMD_BUF inside its BO; one CP_INDIRECT_BUFFER per cmd,
+  then CCU flush + bit-31 CACHE_FLUSH_TS. Timeouts are capped at 10 s (Turnip passes absolute times).
+- Test: `sweetgpu-test msm` (and `msm loop N`) runs the G12-G14 draws through HakiosGPU.
+- Next: ios-vayu's Turnip KMD adapter + HakiosMetal/SweetMetal2 with a618's chip id.

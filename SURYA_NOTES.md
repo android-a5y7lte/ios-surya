@@ -3069,7 +3069,7 @@ Build 46865527891 (0156-0167). Photos: evidence/2026-12-02-g13g14-run-{1-bands,2
   G14 texture: 581 words, VS 96 FS 32; ring 1486 -> 2079, rbbm_status 0x00ef0585, fence 0x612d0003 after 0 us;
       lit 4096/4096; corners TL 0xff802020 TR 0xffe0e020 BL 0xff9820e0 BR 0xff9820e0 centre 0xff9020a0;
       pixels that are texels 4096/4096, distinct texels used 10/16 (mask 0x137f) -> TEXTURED, SAMPLED
-  (the corner values are exactly g12gen's texels, e.g. 0xff802020 = texel (0,0), 0xffe0e020 = texel (3,3))
+  (the corner values are exactly g12gen's texels: 0xff802020 = column 0 row 0, 0xffe0e020 = column 0 row 3)
   G5-a SMMU context after all three: fsr=0x400 (FORMAT=AArch64, no fault bits) - no GPU page faults.
 So on the a618: triangle rasterization, VS->FS varyings (smooth), a sampled texture with a nearest/clamp
 sampler from a descriptor in memory - the three things a compositor needs. Step 3 next: user-space submission

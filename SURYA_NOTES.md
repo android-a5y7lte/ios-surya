@@ -3153,3 +3153,10 @@ as on ios-vayu 3717d7d) expects from its kernel - implement that ABI on SweetGPU
 - HakiosGPU handles are 1-based (DRM's 0 = "no buffer"; Mesa and hakios agree); the map type is the handle.
   SET_IOVA refused (one page table for every client), GET_OFFSET = handle << 32 as hakios, up to 128 cmds.
 - The scalar SweetGPUUserClient (sweetgpu-test without `msm`) keeps its 0-based handles.
+
+### ***** 2026-12-02 18:1x: 0170/0171 PASSED - HakiosGPU msm_drm, 90/90 *****
+Build 46886334753 (0156-0171), ARGS='sweetgpu=18 sweetzap=1 sweetusb=2'. Scalar client: window 0x40400000
+(491520 KiB), ALL PASS 3/3. `sweetgpu-test msm`: GET_PARAM GPU_ID 0x26a, CHIP_ID 0x6010800, GMEM 0x80000 @
+0x100000, TIMESTAMP 3, HIGHEST_BANK_BIT 0xe, UBWC_SWIZZLE 6, MACROTILE 1; GEM_NEW/INFO/map/GEM_SUBMIT/WAIT_FENCE
+ALL PASS 3/3; `msm loop 30` 90/90 (the "window free 0 KiB, fence 0" in msm loop lines is the test not
+refreshing the scalar Info in msm mode, not a leak). Next: vktest (Turnip from metal-surya run 46886604832).

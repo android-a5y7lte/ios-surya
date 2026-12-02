@@ -1,0 +1,31 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -1731,6 +1731,18 @@ sweet_gpu_g6b_cp(vm_offset_t core)
+ 	cp_wr(core, A6XX_CP_AHB_CNTL, 1);
+ 	cp_wr(core, A6XX_RBBM_INTERFACE_HANG_INT_CNTL, (1u << 30) | 0x1fffffu);
+ 	cp_wr(core, A6XX_UCHE_CLIENT_PF, (1u << 7) | 1u);
++	/*
++	 * 0176: how the GPU's tiled and UBWC layouts sit in memory (Linux a6xx_calc_ubwc_config/a6xx_set_ubwc_config for
++	 * the a618: highest bank bit 14 -> hbb_lo 1, hbb_hi 0; no AMSBC, no RGB565 predicator, min_acc_len 0, ubwc_mode 0).
++	 * Unwritten they stay at reset (bank bit 13) while Mesa is told 14 (HIGHEST_BANK_BIT): every tiled texture came
++	 * out with its blocks in the wrong places (cgtest's checkerboard image, 94108 bytes off with and without 0175).
++	 */
++	cp_wr(core, 0x8e08u, 1u << 1);                  /* RB_NC_MODE_CNTL */
++	cp_wr(core, 0xb604u, 1u << 1);                  /* TPL1_NC_MODE_CNTL */
++	cp_wr(core, 0xae02u, 1u << 1);                  /* SP_NC_MODE_CNTL */
++	cp_wr(core, 0x0e01u, 1u << 21);                 /* UCHE_MODE_CNTL: hbb_lo at 21 */
++	printf("SWEET GPU: UBWC/tiling: RB_NC_MODE_CNTL 0x%x TPL1 0x%x SP 0x%x UCHE_MODE_CNTL 0x%x (bank bit 14)\n",
++	    cp_rd(core, 0x8e08u), cp_rd(core, 0xb604u), cp_rd(core, 0xae02u), cp_rd(core, 0x0e01u));
+ 	cp_wr64(core, A6XX_CP_SQE_INSTR_BASE_W, CP_VA_SQE);
+ 	cp_wr64(core, A6XX_CP_RB_BASE, CP_VA_RING);
+ 	cp_wr(core, A6XX_CP_RB_CNTL, CP_RB_CNTL_VALUE);
+@@ -4560,7 +4572,7 @@ sgu_get_param(uint32_t which, uint64_t *value)
+ 		*value = 6;                    /* a618 */
+ 		return kIOReturnSuccess;
+ 	case SGU_MSM_PARAM_MACROTILE_MODE:
+-		*value = 1;                    /* a618 */
++		*value = 0;                    /* 0176: a618 (Linux: macrotile_mode 1 only on a650+/a7xx) */
+ 		return kIOReturnSuccess;
+ 	case SGU_MSM_PARAM_RAYTRACING:
+ 		*value = 0;

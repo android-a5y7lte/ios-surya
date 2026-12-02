@@ -3253,3 +3253,14 @@ imported (0x7b) buffer not yet in RAM when the uncached GPU reads it.
 ## 0175 - clean + invalidate imported buffers before each submission naming them
 - As hakios kHakiosHost: in GEM_SUBMIT, for every listed BO with user=true, flush_dcache64(pa, 4 KiB, phys) for
   each page from our own PTEs. Kernel buffers (write-combined) are skipped.
+
+### 2026-12-02 21:2x: 0175 boot - cgtest exactly 94108/960000 again, same torn checkerboard
+Identical count = deterministic, not a cache race (0175 is kept: imported buffers do need it). The torn image is
+a tiled-layout mismatch: SweetGPU never wrote RB/TPL1/SP_NC_MODE_CNTL / UCHE_MODE_CNTL (reset = bank bit 13)
+while HakiosGPU tells Mesa HIGHEST_BANK_BIT 14 and MACROTILE_MODE 1 (a618 is 0). hakios writes them for a640.
+Photo: evidence/2026-12-02-cgtest-0175-unchanged.jpg.
+
+## 0176 - a618 UBWC/tiling registers (bank bit 14) and MACROTILE_MODE 0
+- G6-b init: RB_NC_MODE_CNTL 0x8e08 = 0x2, TPL1_NC_MODE_CNTL 0xb604 = 0x2, SP_NC_MODE_CNTL 0xae02 = 0x2,
+  UCHE_MODE_CNTL 0x0e01 = 1<<21 (Linux a6xx_set_ubwc_config for a618), read back in a log line.
+- GET_PARAM MACROTILE_MODE 1 -> 0.

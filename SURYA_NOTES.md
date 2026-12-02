@@ -3119,3 +3119,13 @@ on SM8150) on top of this user client; first: Free + TLB invalidate, a bigger wi
   (no IOInterruptEventSource user anywhere) - that is its own job.
 - Info out[5] = window size. sweetgpu-test unmaps + frees each buffer after its draw; `sweetgpu-test loop N`
   runs the three draws N times: reused VAs over new pages would fail if the TLB invalidate did not work.
+
+### ***** 2026-12-02 14:4x: 0169 PASSED - Free + TLB invalidate proven: 90/90 user-space draws *****
+Build 46879882277 (0156-0169), ARGS='sweetgpu=18 sweetzap=1 sweetusb=2'. Over SSH:
+  sweetgpu-test: Info window 0x40400000 (16384 KiB) free 16384 KiB; 3/3 PASS. Every case got the SAME gpu va's
+  (vs 0x40400000 ... stream 0x40410000) for new physical pages - the units were freed and reused.
+  sweetgpu-test loop 30: rounds 1..30 all "pass, window free 16384 KiB", fences 6..93 -> ALL PASS 90 of 90.
+So Free's PTE clear + TLBIASID/TLBSYNC on the CP context works (a stale TLB entry would have drawn into or
+read from the previous round's pages), freeing returns every unit, fences advance per submit, Wait sleeps.
+Next (step 3 proper): a Metal device. First find which kernel ABI hakios-metal's Darwin side (HakiosMetal.bundle,
+as on ios-vayu 3717d7d) expects from its kernel - implement that ABI on SweetGPU or adapt the bundle to ours.

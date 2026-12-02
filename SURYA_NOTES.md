@@ -3264,3 +3264,10 @@ Photo: evidence/2026-12-02-cgtest-0175-unchanged.jpg.
 - G6-b init: RB_NC_MODE_CNTL 0x8e08 = 0x2, TPL1_NC_MODE_CNTL 0xb604 = 0x2, SP_NC_MODE_CNTL 0xae02 = 0x2,
   UCHE_MODE_CNTL 0x0e01 = 1<<21 (Linux a6xx_set_ubwc_config for a618), read back in a log line.
 - GET_PARAM MACROTILE_MODE 1 -> 0.
+
+### ***** 2026-12-02 21:5x: 0176 PASSED - cgtest 6272/960000 = ios-vayu's best; checkerboard clean *****
+Kernel run 46951639695 (0156-0176), sweetmtl=1, metal-surya 46943615300. cgtest: 6272 of 960000 bytes differ
+(94108 before 0176; vayu's best 6272: the remainder is antialiasing/rounding, the picture matches the CPU's).
+surftest 6/6 PASS, vktest ALL PASS. Photo: evidence/2026-12-02-cgtest-0176-6272-matches-vayu.jpg.
+So the a618 now has: Vulkan 1.3 (Turnip), Metal.framework (HakiosMetal: blit, compute, IOSurface textures,
+CoreGraphics-through-QuartzCore at vayu's level). Next: backboardd/SpringBoard on Metal (the UI compositor).

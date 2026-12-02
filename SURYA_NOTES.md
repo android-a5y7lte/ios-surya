@@ -3298,3 +3298,14 @@ surfaces page by page under sgu_lock. The frontend already does this in user spa
 (NativeBridgeMetalFrontend.mm ~414, SweetMetal2's own sys_dcache_flush = dc civac).
 
 ## 0178 - the per-submit import flush (0175) only with boot-arg sweetgpuflush=1
+
+### 2026-12-02 22:30: 0178 boot - still ~1 s per backboardd frame
+T pipeline 66/1038 ms (cache works now); G commit-to-complete n=17 mean=1073390us max=2482ms. vktest's 1 MB
+fill+copy took 36 ms all along: the GPU runs at its boot level (no frequency was ever requested) and the BW
+table has only "off" (DDR not voted up). vayu needed both (0147: 585 MHz + DDR/SH0 BCM votes).
+
+## 0179 - GPU frequency via the GMU (legacy a6xx_gmu_set_freq)
+- After the gpu OOB ack (G6-a): DCVS_ACK_OPTION 0, DCVS_PERF_SETTING = 3<<28 | level (top of PERF_TBL by
+  default; sweetgpulevel=N, 255 = skip), DCVS_BW_SETTING 0xff, OOB DCVS set bit 23 / ack 31 / clear 31,
+  DCVS_RETURN logged: "SWEET GPU: freq: perf level L of N (M MHz): DCVS OOB acknowledged ...".
+- Still to do if needed: DDR/SH0 bandwidth levels in BW_VOTE_TBL (cmd-db BCM aux data).

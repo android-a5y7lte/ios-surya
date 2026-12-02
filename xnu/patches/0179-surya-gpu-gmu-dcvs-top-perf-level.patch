@@ -1,0 +1,69 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -1822,6 +1822,57 @@ sweet_gpu_g6b_cp(vm_offset_t core)
+ #define A6XX_CP_SQE_CNTL        (4u * 0x0808u)
+ #define A6XX_CP_SQE_INSTR_BASE  (4u * 0x0830u)
+ 
++/*
++ * 0179: the GPU's clock. a6xx_gmu_set_freq for the legacy (a615-family) GMU: the perf index into PERF_TBL (G5-c
++ * sent gx_levels {vote, kHz} pairs) in DCVS_PERF_SETTING with bits 31:28 = 3, DCVS_BW_SETTING 0xff ("no change"),
++ * then the DCVS out-of-band request (legacy: set bit 23, ack bit 31, cleared by writing bit 31) and DCVS_RETURN
++ * (0 = done). Until now nobody asked: the GPU stayed at its boot level (vktest's 1 MB copy took 36 ms).
++ * sweetgpulevel=N picks the index (default: the top), sweetgpulevel=255 skips it.
++ */
++#define GMU_DCVS_ACK_OPTION      GMU_WORD(0x23f8u)
++#define GMU_DCVS_PERF_SETTING    GMU_WORD(0x23f9u)
++#define GMU_DCVS_BW_SETTING      GMU_WORD(0x23fau)
++#define GMU_DCVS_RETURN          GMU_WORD(0x23fdu)
++#define OOB_DCVS_SET             (1u << 23)
++#define OOB_DCVS_ACK             (1u << 31)
++
++static void
++sweet_gpu_set_freq(vm_offset_t g)
++{
++	if (gx_levels == 0u) {
++		printf("SWEET GPU: freq: no PERF_TBL levels - clock left at the boot level\n");
++		return;
++	}
++	uint32_t level = gx_levels - 1u;
++	(void)PE_parse_boot_argn("sweetgpulevel", &level, sizeof(level));
++	if (level == 255u) {
++		printf("SWEET GPU: freq: sweetgpulevel=255 - clock left at the boot level\n");
++		return;
++	}
++	if (level >= gx_levels) {
++		level = gx_levels - 1u;
++	}
++	wr(g, GMU_DCVS_ACK_OPTION, 0u);
++	wr(g, GMU_DCVS_PERF_SETTING, (3u << 28) | level);
++	wr(g, GMU_DCVS_BW_SETTING, 0xffu);
++	wr(g, GMU_GMU2HOST_INTR_CLR, OOB_DCVS_ACK);
++	wr(g, GMU_HOST2GMU_INTR_SET, OOB_DCVS_SET);
++	uint32_t info = 0;
++	bool ok = false;
++	for (int i = 0; i < 2000; i++) {
++		info = rd(g, GMU_GMU2HOST_INTR_INFO);
++		if ((info & OOB_DCVS_ACK) != 0u) {
++			ok = true;
++			break;
++		}
++		IODelay(100);
++	}
++	wr(g, GMU_GMU2HOST_INTR_CLR, OOB_DCVS_ACK);
++	wr(g, GMU_HOST2GMU_INTR_SET, OOB_DCVS_ACK);       /* legacy clear: the ack bit */
++	printf("SWEET GPU: freq: perf level %u of %u (%u MHz): DCVS OOB %s (intr_info 0x%08x), DCVS_RETURN 0x%x\n",
++	    level, gx_levels, gx_khz[level] / 1000u, ok ? "acknowledged" : "TIMED OUT", info, rd(g, GMU_DCVS_RETURN));
++}
++
+ static void
+ sweet_gpu_g6a_core_oob(vm_offset_t g)
+ {
+@@ -1869,6 +1920,7 @@ sweet_gpu_g6a_core_oob(vm_offset_t g)
+ 	    before, after, after == 0x5a5a1234u ? "THE 3D CORE TAKES WRITES" : "write did not stick");
+ 	if (after == 0x5a5a1234u) {
+ 		printf("SWEET GPU: G6-a *** THE ADRENO 618 3D CORE IS POWERED AND ANSWERING *** Next: CP memory, SQE, zap.\n");
++		sweet_gpu_set_freq(g);
+ 		sweet_gpu_g6b_cp(gpu);
+ 	}
+ }

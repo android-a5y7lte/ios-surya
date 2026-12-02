@@ -3219,3 +3219,15 @@ maxComputeThreadgroupMemory, isLargeMRTSupported, supportsComputeCompressedTextu
 Kernel: backboardd's IOServiceMatching("IOAcceleratorES") now finds the service (repeated "matching1 ... ->
 IOAcceleratorES" lines); "HakiosGPU client closed, 13 buffers freed".
 Next: surftest (IOSurface textures; HAKIOS_SURFACE 0x7e not implemented yet) and cgtest.
+
+### 2026-12-02 20:0x: surftest/cgtest on 0173 - IOSurface import refused
+surftest: "FAIL format 80/80/554: no texture"; cgtest: device up, then "surface import refused: no-copy buffer:
+Unsupported HostMemory", 657464 of 960000 bytes differ. The frontend imports a surface as a no-copy buffer over
+IOSurfaceGetBaseAddress (alloc size rounded to the page) -> Turnip BoImport -> 0x7b (no hakios surface lookup in
+SweetMetal2). Likely: prepare() refuses the caller's mapping of a kernel IOSurface buffer (anon pages passed).
+
+## 0174 - 0x7b takes pages from the caller's page tables when prepare() refuses
+- If prepare() fails, every page must be mapped in the caller (pmap_find_phys on get_task_pmap); the GPU PTEs
+  come from there, not wired by us (the IOSurface keeps them; metal2vulkan keeps the surface). wired=false: no
+  complete() on free. Every refusal is logged (alignment, unmapped page with prepare's code, no room); the
+  page-table path is logged for the first 4 imports.

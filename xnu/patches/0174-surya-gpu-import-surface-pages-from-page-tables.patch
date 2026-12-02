@@ -1,0 +1,119 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -77,6 +77,8 @@ extern "C" vm_offset_t ml_static_ptovirt(vm_offset_t paddr);
+ extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
+ extern "C" uint64_t kvtophys(vm_offset_t va);
+ extern "C" void pmap_set_cache_attributes(ppnum_t pn, unsigned int attr);
++extern "C" ppnum_t pmap_find_phys(struct pmap *pmap, addr64_t va);
++extern "C" struct pmap *get_task_pmap(task_t task);
+ /* osfmk/arm/memory_types.h: VM_MEM_NOT_CACHEABLE|VM_MEM_COHERENT. Not included
+  * directly because that header is not reachable from iokit. */
+ #define SURYA_VM_WIMG_WCOMB 0x6u
+@@ -3952,6 +3954,7 @@ struct sgu_buffer {
+ 	uint32_t first_unit, units;
+ 	uint32_t offset;                         /* user: where the caller's address starts in the first unit */
+ 	bool user;                               /* 0172: imported (0x7b); keep the owner's cache attributes */
++	bool wired;                              /* 0174: user and prepare()d (else: pages someone else keeps, e.g. an IOSurface's) */
+ };
+ 
+ static IOLock *sgu_lock;
+@@ -4135,7 +4138,9 @@ sgu_free_locked(uint32_t h)
+ 	sgu_tlb_invalidate();
+ 	sgu_mark(b->first_unit, b->units, false);
+ 	if (b->user) {
+-		b->md->complete();
++		if (b->wired) {
++			b->md->complete();
++		}
+ 	} else {
+ 		/*
+ 		 * 0172: the pages go back to the VM; leave them write-combined and the next owner (an app's heap, say) gets
+@@ -4154,6 +4159,7 @@ sgu_free_locked(uint32_t h)
+ 	b->owner = NULL;
+ 	b->offset = 0;
+ 	b->user = false;
++	b->wired = false;
+ }
+ 
+ /*
+@@ -4166,6 +4172,8 @@ sgu_user_import(const void *owner, task_t task, uint64_t address, uint64_t size,
+ {
+ 	if (task == NULL || size == 0 || (address & 0xfffu) != 0 || (size & 0xfffu) != 0 ||
+ 	    size > (uint64_t)SGU_UNITS * SGU_UNIT || address + size < address) {
++		printf("SWEET GPU: user memory 0x%llx + 0x%llx refused: not whole 4 KiB pages\n",
++		    (unsigned long long)address, (unsigned long long)size);
+ 		return kIOReturnBadArgument;
+ 	}
+ 	const uint64_t start = address & ~(uint64_t)(SGU_UNIT - 1u);
+@@ -4176,9 +4184,23 @@ sgu_user_import(const void *owner, task_t task, uint64_t address, uint64_t size,
+ 	if (md == NULL) {
+ 		return kIOReturnNoMemory;
+ 	}
+-	if (md->prepare() != kIOReturnSuccess) {
+-		md->release();
+-		return kIOReturnVMError;
++	/*
++	 * 0174: an IOSurface's pages are a kernel buffer mapped into the caller; prepare() (an IOPL on the caller's map)
++	 * refuses such a mapping. Then the pages are taken from the caller's page tables as they are: the surface keeps
++	 * them wired while it lives, and the caller (metal2vulkan) keeps the surface while the buffer lives.
++	 */
++	const IOReturn prep = md->prepare();
++	const bool wired = prep == kIOReturnSuccess;
++	struct pmap *pmap = wired ? NULL : get_task_pmap(task);
++	if (!wired) {
++		for (uint64_t va = start; va < end; va += PAGE_SIZE) {
++			if (pmap == NULL || pmap_find_phys(pmap, (addr64_t)va) == 0) {
++				printf("SWEET GPU: user memory 0x%llx + 0x%llx refused: prepare 0x%x, page 0x%llx not mapped\n",
++				    (unsigned long long)address, (unsigned long long)size, prep, (unsigned long long)va);
++				md->release();
++				return kIOReturnVMError;
++			}
++		}
+ 	}
+ 	IOLockLock(sgu_lock);
+ 	uint32_t h = SGU_MAX_BUFFERS;
+@@ -4202,14 +4224,25 @@ sgu_user_import(const void *owner, task_t task, uint64_t address, uint64_t size,
+ 	}
+ 	if (h == SGU_MAX_BUFFERS || first == SGU_UNITS) {
+ 		IOLockUnlock(sgu_lock);
+-		md->complete();
++		printf("SWEET GPU: user memory 0x%llx + 0x%llx refused: no room (%u units)\n",
++		    (unsigned long long)address, (unsigned long long)size, units);
++		if (wired) {
++			md->complete();
++		}
+ 		md->release();
+ 		return kIOReturnNoSpace;
+ 	}
+ 	uint64_t *l3 = (uint64_t *)sgu_l3_kva;
+ 	for (uint32_t p = 0; p < units * 4u; p++) {
+-		IOByteCount seglen = 0;
+-		addr64_t pa = md->getPhysicalSegment((IOByteCount)p * 0x1000u, &seglen, kIOMemoryMapperNone);
++		addr64_t pa = 0;
++		if (wired) {
++			IOByteCount seglen = 0;
++			pa = md->getPhysicalSegment((IOByteCount)p * 0x1000u, &seglen, kIOMemoryMapperNone);
++		} else {
++			const uint64_t va = start + (uint64_t)p * 0x1000u;
++			const ppnum_t pn = pmap_find_phys(pmap, (addr64_t)va);
++			pa = pn != 0 ? (((addr64_t)pn << PAGE_SHIFT) | (va & PAGE_MASK)) : 0;
++		}
+ 		l3[first * 4u + p] = pa != 0 ? ((uint64_t)pa | PTE_CP | PTE_PAGE) : 0;
+ 	}
+ 	to_memory(sgu_l3_kva + (vm_offset_t)first * 32u, (vm_size_t)units * 32u);
+@@ -4220,7 +4253,14 @@ sgu_user_import(const void *owner, task_t task, uint64_t address, uint64_t size,
+ 	sgu_buf[h].units = units;
+ 	sgu_buf[h].offset = (uint32_t)(address - start);
+ 	sgu_buf[h].user = true;
++	sgu_buf[h].wired = wired;
+ 	IOLockUnlock(sgu_lock);
++	static uint32_t said;                    /* the first few only: a compositor imports every frame's surfaces */
++	if (!wired && said < 4u) {
++		said++;
++		printf("SWEET GPU: user memory 0x%llx + 0x%llx mapped from the page tables (prepare 0x%x: not the caller's own pages)\n",
++		    (unsigned long long)address, (unsigned long long)size, prep);
++	}
+ 	*slot_out = h;
+ 	return kIOReturnSuccess;
+ }

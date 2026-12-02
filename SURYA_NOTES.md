@@ -3231,3 +3231,9 @@ SweetMetal2). Likely: prepare() refuses the caller's mapping of a kernel IOSurfa
   come from there, not wired by us (the IOSurface keeps them; metal2vulkan keeps the surface). wired=false: no
   complete() on free. Every refusal is logged (alignment, unmapped page with prepare's code, no room); the
   page-table path is logged for the first 4 imports.
+
+### 2026-12-02 20:4x: 0174 boot - surftest/cgtest unchanged, and no "user memory" line in the kernel log
+0x7b was never called: SweetMetal2's frontend exports hakios_lookup_import_surface (it sets the surface ID
+around each surface import), so Turnip took the 0x7e HAKIOS_SURFACE path, which HakiosGPU does not serve.
+Turnip 0200 rewritten: 0x7b with the address first for every import (anon pages wired, IOSurface pages from
+the page tables per 0174), 0x7e only as the fallback. Kernel unchanged (0174 boot stays).

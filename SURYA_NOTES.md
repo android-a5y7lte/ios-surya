@@ -3204,3 +3204,18 @@ descriptor inputs). Next: HakiosMetal.bundle as Metal.framework's device; mtltes
   HakiosGPU via Turnip. /var/local/mtl2-clients lists which unsandboxed processes get a device ("*", "-NAME");
   sandboxed processes that cannot read it get one. Log: /var/local/mtl2.log (if it exists, mode 666).
 - metal-surya now also builds vayu's mtltest/surftest/cgtest and caches the Rust bridge.
+
+### ***** 2026-12-02 19:5x: METAL.FRAMEWORK ON THE A618 - MTLCreateSystemDefaultDevice -> Turnip Adreno (TM) 618 *****
+Kernel run 46932856686 (0156-0173), ARGS='sweetgpu=18 sweetzap=1 sweetusb=2 sweetmtl=1'; metal-surya run
+46932857226. HakiosMetal.bundle copied to /System/Library/Extensions/; /var/local/mtl2-clients "mtltest surftest cgtest".
+mtltest (ios-vayu's, through Metal.framework):
+  device: Turnip Adreno (TM) 618
+  PASS blit fill: 0 of 4096 wrong (status 4)
+  PASS compute: 0 of 4096 wrong (status 4)
+mtl2.log: HakiosGPU found at once; Turnip dlopen OK; native-metal adopts MTLDevice/Library/Function/Queue/
+CommandBuffer/Buffer/Texture/Render/Compute/Blit encoders; "device Turnip Adreno (TM) 618 in 207 ms";
+work commit #1 blits=1, #2 dispatches=1. (No answer yet for gpuCoreCount, maxVertexAmplificationCount,
+maxComputeThreadgroupMemory, isLargeMRTSupported, supportsComputeCompressedTextureWrite, supportsConditionalLoadStore.)
+Kernel: backboardd's IOServiceMatching("IOAcceleratorES") now finds the service (repeated "matching1 ... ->
+IOAcceleratorES" lines); "HakiosGPU client closed, 13 buffers freed".
+Next: surftest (IOSurface textures; HAKIOS_SURFACE 0x7e not implemented yet) and cgtest.

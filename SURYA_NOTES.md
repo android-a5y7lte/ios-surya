@@ -3075,3 +3075,18 @@ So on the a618: triangle rasterization, VS->FS varyings (smooth), a sampled text
 sampler from a descriptor in memory - the three things a compositor needs. Step 3 next: user-space submission
 (IOAccelerator + user client); templates: xVanTuring/Adreno610 "NativeAdreno" (MIT, a6xx a610, user-client ABI
 with Submit), hakios.adreno.c + hakios-metal (MIT, the encoder we already use).
+
+### Patch 0168 + tools/sweetgpu-test: step 3 part 1 - user space submits GPU work
+Kernel (0168): SweetGPU::start publishes SweetGPUUserClient when the boot chain set sweet_gpu_ready (G10 blit
+verified). Four scalar calls (shape after xVanTuring/Adreno610 NativeAdreno's ABI, MIT):
+  0 Info -> ready, chip 0x06010800, window base 0x40080000, free bytes, fence
+  1 Alloc(size) -> handle, gpu va, size: IOBufferMemoryDescriptor (kIOMemoryKernelUserShared, 16 KiB pages,
+    WCOMB via pmap_set_cache_attributes), 4 KiB L3 PTEs in CP L3 slots 0x80..0xff (512 KiB), never reused in a
+    boot (never-valid slots: no TLB invalidate needed yet). IOConnectMapMemory64(type = handle) maps it.
+  2 Submit(gpu va, dwords) -> seq: CP_INDIRECT_BUFFER, WFI, CCU flush, bit-31 CACHE_FLUSH_TS seq -> scratch+0x380.
+  3 Wait(seq, ms<=10000) -> fence (polls scratch+0x380).
+Ring shared with nothing else after boot; one IOLock. No IRQ yet (polling).
+tools/sweetgpu-test (built here like suryablur: clang -ffreestanding + ld64.lld + .tbd stubs for libSystem and
+IOKit, ad-hoc signed; the binary is committed): runs the three G12-G14 draws from user space - allocates its
+own buffers, rebases every stream/table word that points into a kernel case buffer onto them, Submit, Wait,
+checks pixels as the kernel does. `sweetgpu-test [0|1|2]`.

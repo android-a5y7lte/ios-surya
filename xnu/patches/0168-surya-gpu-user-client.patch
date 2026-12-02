@@ -1,0 +1,271 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -62,6 +62,9 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <IOKit/IOService.h>
+ #include <IOKit/IOLib.h>
++#include <IOKit/IOUserClient.h>
++#include <IOKit/IOBufferMemoryDescriptor.h>
++#include <IOKit/IOLocks.h>
+ #include <pexpert/pexpert.h>
+ #include <pexpert/device_tree.h>
+ #include <libkern/crypto/sha2.h>
+@@ -1456,6 +1459,10 @@ sweet_gpu_g5b_dcvs_read(void)
+ 
+ static vm_offset_t cp_block_kva;        /* L3 + ring + SQE + scratch */
+ static uint32_t cp_wptr;                /* dwords written into the ring */
++/* 0168: what the user client needs once the boot chain is done: the 3D core's mapping, set when G10's
++ * blit verifies (the CP, the ring, the SMMU context and the 2D/3D paths all work by then). */
++static vm_offset_t sweet_gpu_core;
++static bool sweet_gpu_ready;
+ 
+ static uint32_t
+ cp_rd(vm_offset_t core, uint32_t word)
+@@ -3575,6 +3582,8 @@ sweet_gpu_g7_zap_and_submit(vm_offset_t core)
+ 	printf("SWEET GPU: G10 destination matched %u/%u bytes\n", g10_match, g10_width);
+ 	if (g10_drained && g10_match == g10_width) {
+ 		printf("SWEET GPU: G10 ***** ADRENO 618 EXECUTED A REAL 2D BLIT - PIXELS VERIFIED *****\n");
++		sweet_gpu_core = core;      /* 0168: the user client submits on this ring from now on */
++		sweet_gpu_ready = true;
+ 		/* 0163 (G11): the 2D engine's solid fill, straight into the panel's memory. The ABL
+ 		 * splash framebuffer (0x9c000000, 1080x2400, 4320-byte rows, a8r8g8b8 = BGRA in memory)
+ 		 * is what the DSI video-mode panel scans out; nothing copies into it until backboardd's
+@@ -3910,6 +3919,220 @@ sweet_gpu_g7_zap_and_submit(vm_offset_t core)
+ }
+ 
+ 
++/*
++ * 0168: SweetGPUUserClient - user space submits its own command buffers.
++ *
++ * The shape follows NativeAdreno's user-client ABI (xVanTuring/Adreno610, MIT: buffers, Submit, a fence),
++ * kept to four calls:
++ *   0 Info   -> out: ready, chip id, user window base, free bytes in it, last fence seen
++ *   1 Alloc  in: size -> out: handle, gpu va, size (rounded to 16 KiB). Map it with IOConnectMapMemory64(type =
++ *            handle). Write-combined (as the CP block), so the CPU's stores and the GPU's reads meet in memory.
++ *   2 Submit in: gpu va, dwords -> out: seq. CP_INDIRECT_BUFFER to the caller's words, then the CCU flush and a
++ *            bit-31 CACHE_FLUSH_TS writing seq (0165's form) to the fence word.
++ *   3 Wait   in: seq, timeout ms -> out: fence value; kIOReturnTimeout if it has not reached seq.
++ * The buffers live in the CP context's L3 slots 0x80..0xff (GPU va 0x40080000..0x400fffff, 512 KiB) and are
++ * not handed out twice in a boot: those slots were never valid before, so the SMMU has nothing stale and no
++ * TLB invalidate is needed yet. One lock serialises the ring.
++ */
++#define SGU_VA_BASE       0x40080000u
++#define SGU_SLOT_FIRST    0x80u
++#define SGU_SLOTS         0x80u
++#define SGU_FENCE_OFF     0x380u                  /* in the CP scratch page */
++#define SGU_MAX_BUFFERS   64u
++
++static IOLock *sgu_lock;
++static uint32_t sgu_next_slot;                    /* bump allocator over the 128 slots */
++static uint32_t sgu_seq;
++static IOBufferMemoryDescriptor *sgu_buf[SGU_MAX_BUFFERS];
++static uint32_t sgu_nbuf;
++
++class SweetGPUUserClient : public IOUserClient {
++	OSDeclareDefaultStructors(SweetGPUUserClient);
++public:
++	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++	    IOExternalMethodDispatch *dispatch, OSObject *target, void *reference) APPLE_KEXT_OVERRIDE;
++	IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) APPLE_KEXT_OVERRIDE;
++};
++OSDefineMetaClassAndStructors(SweetGPUUserClient, IOUserClient);
++
++IOReturn
++SweetGPUUserClient::clientClose(void)
++{
++	terminate();
++	return kIOReturnSuccess;
++}
++
++IOReturn
++SweetGPUUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
++{
++	IOLockLock(sgu_lock);
++	IOBufferMemoryDescriptor *b = type < sgu_nbuf ? sgu_buf[type] : NULL;
++	IOLockUnlock(sgu_lock);
++	if (b == NULL) {
++		return kIOReturnBadArgument;
++	}
++	b->retain();
++	*memory = b;
++	*options = 0;
++	return kIOReturnSuccess;
++}
++
++static volatile uint32_t *
++sgu_fence(void)
++{
++	return (volatile uint32_t *)(cp_block_kva + CP_BLK_SCRATCH + SGU_FENCE_OFF);
++}
++
++static uint32_t
++sgu_fence_read(void)
++{
++	volatile uint32_t *f = sgu_fence();
++	__asm__ volatile ("dc ivac, %0" : : "r" ((vm_offset_t)f) : "memory");
++	__asm__ volatile ("dsb sy" ::: "memory");
++	return *f;
++}
++
++static IOReturn
++sgu_alloc(uint64_t size, uint64_t *handle, uint64_t *gpuva, uint64_t *outsize)
++{
++	if (size == 0 || size > (uint64_t)SGU_SLOTS * 0x1000u) {
++		return kIOReturnBadArgument;
++	}
++	const vm_size_t bytes = round_page((vm_size_t)size);        /* 16 KiB pages */
++	const uint32_t slots = (uint32_t)(bytes >> 12);
++	IOLockLock(sgu_lock);
++	if (sgu_nbuf >= SGU_MAX_BUFFERS || sgu_next_slot + slots > SGU_SLOTS) {
++		IOLockUnlock(sgu_lock);
++		return kIOReturnNoSpace;
++	}
++	IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::withOptions(
++	    kIODirectionInOut | kIOMemoryKernelUserShared, bytes, PAGE_SIZE);
++	if (b == NULL) {
++		IOLockUnlock(sgu_lock);
++		return kIOReturnNoMemory;
++	}
++	bzero(b->getBytesNoCopy(), bytes);
++	uint64_t *l3 = (uint64_t *)(cp_block_kva + CP_BLK_L3);
++	const uint32_t first = sgu_next_slot;
++	for (uint32_t k = 0; k < slots; k++) {
++		IOByteCount seglen = 0;
++		addr64_t pa = b->getPhysicalSegment((IOByteCount)k * 0x1000u, &seglen, kIOMemoryMapperNone);
++		if ((k * 0x1000u) % PAGE_SIZE == 0) {
++			pmap_set_cache_attributes((ppnum_t)(pa >> PAGE_SHIFT), SURYA_VM_WIMG_WCOMB);
++		}
++		l3[SGU_SLOT_FIRST + first + k] = (uint64_t)pa | PTE_CP | PTE_PAGE;
++	}
++	to_memory(cp_block_kva + CP_BLK_L3, 0x1000u);
++	to_memory((vm_offset_t)b->getBytesNoCopy(), bytes);
++	sgu_next_slot += slots;
++	*handle = sgu_nbuf;
++	sgu_buf[sgu_nbuf++] = b;
++	*gpuva = SGU_VA_BASE + ((uint64_t)first << 12);
++	*outsize = bytes;
++	IOLockUnlock(sgu_lock);
++	printf("SWEET GPU: user alloc #%llu %llu bytes at gpu va 0x%08llx\n", (unsigned long long)*handle,
++	    (unsigned long long)bytes, (unsigned long long)*gpuva);
++	return kIOReturnSuccess;
++}
++
++static IOReturn
++sgu_submit(uint64_t gpuva, uint64_t dwords, uint64_t *seq_out)
++{
++	if (gpuva < SGU_VA_BASE || dwords == 0 || dwords > 0xfffffu ||
++	    gpuva + dwords * 4u > SGU_VA_BASE + ((uint64_t)SGU_SLOTS << 12)) {
++		return kIOReturnBadArgument;
++	}
++	IOLockLock(sgu_lock);
++	const uint32_t seq = ++sgu_seq;
++	__asm__ volatile ("dsb sy" ::: "memory");       /* the caller's write-combined stores reach memory */
++	cp_emit(pm4_pkt7(0x3fu, 3));                     /* CP_INDIRECT_BUFFER */
++	cp_emit((uint32_t)gpuva);
++	cp_emit((uint32_t)(gpuva >> 32));
++	cp_emit((uint32_t)dwords);
++	cp_emit(pm4_pkt7(38u, 0));                       /* CP_WAIT_FOR_IDLE */
++	cp_emit(pm4_pkt7(GPU_CP_EVENT_WRITE, 4));
++	cp_emit(0x4000001du);                            /* PC_CCU_FLUSH_COLOR_TS: the flush */
++	cp_emit(CP_VA_SCRATCH + 0x300u);
++	cp_emit(0);
++	cp_emit(0);
++	cp_emit(pm4_pkt7(GPU_CP_EVENT_WRITE, 4));
++	cp_emit(GPU_CP_EVENT_WRITE_IRQ | GPU_CP_CACHE_FLUSH_TS);
++	cp_emit(CP_VA_SCRATCH + SGU_FENCE_OFF);
++	cp_emit(0);
++	cp_emit(seq);
++	cp_emit(pm4_pkt7(38u, 0));
++	to_memory(cp_block_kva + CP_BLK_RING, CP_RING_BYTES);
++	cp_wr(sweet_gpu_core, A6XX_CP_RB_WPTR, cp_wptr);
++	IOLockUnlock(sgu_lock);
++	*seq_out = seq;
++	return kIOReturnSuccess;
++}
++
++static IOReturn
++sgu_wait(uint64_t seq, uint64_t timeout_ms, uint64_t *fence_out)
++{
++	uint32_t v = 0;
++	if (timeout_ms > 10000u) {
++		timeout_ms = 10000u;            /* a busy wait in the kernel: 10 s at most */
++	}
++	for (uint64_t us = 0; us <= timeout_ms * 1000u; us += 50) {
++		v = sgu_fence_read();
++		if ((int32_t)(v - (uint32_t)seq) >= 0) {
++			*fence_out = v;
++			return kIOReturnSuccess;
++		}
++		IODelay(50);
++	}
++	*fence_out = v;
++	printf("SWEET GPU: user wait for %llu timed out: fence %u rptr %u wptr %u rbbm_status 0x%08x\n", (unsigned long long)seq, v,
++	    cp_rd(sweet_gpu_core, A6XX_CP_RB_RPTR), cp_wptr, cp_rd(sweet_gpu_core, 0x0210u));
++	return kIOReturnTimeout;
++}
++
++IOReturn
++SweetGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++    __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
++{
++	const uint64_t *in = args->scalarInput;
++	uint64_t *out = args->scalarOutput;
++	const uint32_t nin = args->scalarInputCount, nout = args->scalarOutputCount;
++	if (!sweet_gpu_ready) {
++		return kIOReturnNotReady;
++	}
++	switch (selector) {
++	case 0:         /* Info */
++		if (nout < 5) {
++			return kIOReturnBadArgument;
++		}
++		out[0] = 1;
++		out[1] = 0x06010800u;
++		out[2] = SGU_VA_BASE;
++		IOLockLock(sgu_lock);
++		out[3] = (uint64_t)(SGU_SLOTS - sgu_next_slot) << 12;
++		IOLockUnlock(sgu_lock);
++		out[4] = sgu_fence_read();
++		return kIOReturnSuccess;
++	case 1:         /* Alloc */
++		if (nin < 1 || nout < 3) {
++			return kIOReturnBadArgument;
++		}
++		return sgu_alloc(in[0], &out[0], &out[1], &out[2]);
++	case 2:         /* Submit */
++		if (nin < 2 || nout < 1) {
++			return kIOReturnBadArgument;
++		}
++		return sgu_submit(in[0], in[1], &out[0]);
++	case 3:         /* Wait */
++		if (nin < 2 || nout < 1) {
++			return kIOReturnBadArgument;
++		}
++		return sgu_wait(in[0], in[1], &out[0]);
++	default:
++		return kIOReturnUnsupported;
++	}
++}
++
+ bool
+ SweetGPU::start(IOService *provider)
+ {
+@@ -3988,6 +4211,16 @@ SweetGPU::start(IOService *provider)
+ 		if (stage > 9) { stage = 9; }
+ 		sweet_gpu_g4d_hfi(stage);
+ 	}
++	if (sweet_gpu_ready) {
++		/* 0168: the boot chain left the CP running; let user space submit (SweetGPUUserClient) */
++		sgu_lock = IOLockAlloc();
++		*sgu_fence() = 0;
++		to_memory(cp_block_kva + CP_BLK_SCRATCH, 0x1000u);
++		setProperty(kIOUserClientClassKey, "SweetGPUUserClient");
++		registerService();
++		printf("SWEET GPU: user client published (SweetGPUUserClient: Info/Alloc/Submit/Wait, window 0x%08x, %u KiB)\n",
++		    SGU_VA_BASE, SGU_SLOTS * 4u);
++	}
+ 	return true;
+ }
+ #endif /* ARM64_BOARD_CONFIG_SWEET */

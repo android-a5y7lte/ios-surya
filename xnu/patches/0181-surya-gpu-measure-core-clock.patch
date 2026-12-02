@@ -1,0 +1,50 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -1743,6 +1743,10 @@ sweet_gpu_g6b_cp(vm_offset_t core)
+ 	cp_wr(core, 0xb604u, 1u << 1);                  /* TPL1_NC_MODE_CNTL */
+ 	cp_wr(core, 0xae02u, 1u << 1);                  /* SP_NC_MODE_CNTL */
+ 	cp_wr(core, 0x0e01u, 1u << 21);                 /* UCHE_MODE_CNTL: hbb_lo at 21 */
++	/* 0181: CP perf counter 0 counts every GPU core cycle (Linux: RBBM_PERFCTR_CNTL 1, CP_PERFCTR_CP_SEL(0) =
++	 * PERF_CP_ALWAYS_COUNT); against CP_ALWAYS_ON_COUNTER (19.2 MHz) it gives the clock the core really runs at */
++	cp_wr(core, 0x0500u, 1u);                       /* RBBM_PERFCTR_CNTL */
++	cp_wr(core, 0x08d0u, 0u);                       /* CP_PERFCTR_CP_SEL_0 = PERF_CP_ALWAYS_COUNT */
+ 	printf("SWEET GPU: UBWC/tiling: RB_NC_MODE_CNTL 0x%x TPL1 0x%x SP 0x%x UCHE_MODE_CNTL 0x%x (bank bit 14)\n",
+ 	    cp_rd(core, 0x8e08u), cp_rd(core, 0xb604u), cp_rd(core, 0xae02u), cp_rd(core, 0x0e01u));
+ 	cp_wr64(core, A6XX_CP_SQE_INSTR_BASE_W, CP_VA_SQE);
+@@ -1838,6 +1842,8 @@ sweet_gpu_g6b_cp(vm_offset_t core)
+ #define OOB_DCVS_SET             (1u << 23)
+ #define OOB_DCVS_ACK             (1u << 31)
+ 
++static uint32_t sweet_gpu_freq_mhz, sweet_gpu_freq_ok;    /* 0181: 0179's outcome, for the 5 s line */
++
+ static void
+ sweet_gpu_set_freq(vm_offset_t g)
+ {
+@@ -1871,6 +1877,8 @@ sweet_gpu_set_freq(vm_offset_t g)
+ 	}
+ 	wr(g, GMU_GMU2HOST_INTR_CLR, OOB_DCVS_ACK);
+ 	wr(g, GMU_HOST2GMU_INTR_SET, OOB_DCVS_ACK);       /* legacy clear: the ack bit */
++	sweet_gpu_freq_mhz = gx_khz[level] / 1000u;
++	sweet_gpu_freq_ok = ok ? 1u : 0u;
+ 	printf("SWEET GPU: freq: perf level %u of %u (%u MHz): DCVS OOB %s (intr_info 0x%08x), DCVS_RETURN 0x%x\n",
+ 	    level, gx_levels, gx_khz[level] / 1000u, ok ? "acknowledged" : "TIMED OUT", info, rd(g, GMU_DCVS_RETURN));
+ }
+@@ -4146,6 +4154,17 @@ sgu_stats_tick(void)
+ 	if (sgu_ns(now - sgu_st.start) < 5000000000ull) {
+ 		return;
+ 	}
++	static uint64_t last_cyc, last_aon;
++	const uint64_t cyc = (uint64_t)cp_rd(sweet_gpu_core, 0x0400u) | ((uint64_t)cp_rd(sweet_gpu_core, 0x0401u) << 32);
++	const uint64_t aon = (uint64_t)cp_rd(sweet_gpu_core, 0x0980u) | ((uint64_t)cp_rd(sweet_gpu_core, 0x0981u) << 32);
++	uint64_t mhz = 0;
++	if (last_aon != 0 && aon > last_aon && cyc >= last_cyc) {
++		mhz = (cyc - last_cyc) * 192u / ((aon - last_aon) * 10u);   /* cycles per 19.2 MHz tick, in MHz */
++	}
++	last_cyc = cyc;
++	last_aon = aon;
++	printf("SWEET GPU: 5s: core clock %llu MHz (asked %u MHz, %s) cycles 0x%llx aon 0x%llx\n", mhz, sweet_gpu_freq_mhz,
++	    sweet_gpu_freq_ok ? "acked" : "not acked/not asked", cyc, aon);
+ 	printf("SWEET GPU: 5s: fences seen %llu, after mean %llu us max %llu us | waits %llu mean %llu us max %llu us | polls %llu (%llu not done) | IOSleep(1) %llu mean %llu us max %llu us\n",
+ 	    sgu_st.done_n, sgu_st.done_n ? sgu_st.done_ns / sgu_st.done_n / 1000u : 0, sgu_st.done_max / 1000u,
+ 	    sgu_st.wait_n, sgu_st.wait_n ? sgu_st.wait_ns / sgu_st.wait_n / 1000u : 0, sgu_st.wait_max / 1000u,

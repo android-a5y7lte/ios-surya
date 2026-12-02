@@ -3318,3 +3318,14 @@ completion, not GPU work. The 0179 freq line is before the usbnet log starts (dm
 ## 0180 - timing: "SWEET GPU: 5s: fences seen N, after mean/max | waits | polls | IOSleep(1) mean/max"
 - submit time per seq; first observation of each fence (waits, already-done WAIT_FENCE) -> latency; blocking
   waits and polls counted; every IOSleep(1) in the wait timed. Printed from the submit path every 5 s.
+
+### 2026-12-02 23:08: 0180 timing - the GPU itself takes 1-2.5 s per backboardd submission
+"SWEET GPU: 5s: fences seen 6, after mean 2092921 us max 2431860 us | waits 3 mean 1890831 us | polls 37 (31 not
+done) | IOSleep(1) 4944 mean 1146 us max 1567 us". IOSleep is fine (~1.15 ms); fences are seen done 1-2.5 s after
+submission and only ~5-7 submissions per 5 s: the work runs ~100x too slowly. Suspects: core clock (0179 not
+confirmed - its line is before the usbnet log), DDR/bus bandwidth (BW table "off" only).
+
+## 0181 - measure the core clock
+- RBBM_PERFCTR_CNTL 1, CP_PERFCTR_CP_SEL_0 = PERF_CP_ALWAYS_COUNT (0) at G6-b; every 5 s: RBBM_PERFCTR_CP_0
+  (0x400/0x401) against CP_ALWAYS_ON_COUNTER (0x980/0x981, 19.2 MHz) -> "SWEET GPU: 5s: core clock N MHz (asked
+  M MHz, acked)".

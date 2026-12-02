@@ -1,0 +1,24 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -4653,7 +4653,19 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 	 * pages (from our PTEs) first - the clean makes the CPU's data visible, the invalidate lets the CPU read what
+ 	 * the GPU writes afterwards. Kernel buffers are write-combined and need none of it.
+ 	 */
+-	{
++	/*
++	 * 0178: off unless sweetgpuflush=1. Turnip names every buffer it has in every submission, and backboardd had
++	 * 117 MB of imported surfaces: this flushed all of it per submit under the lock (commit-to-complete 1.8 s mean,
++	 * 8.4 s max). HakiosMetal's frontend already cleans what the CPU wrote, a surface only when its seed moved, by
++	 * its own sys_dcache_flush (dc civac) - the right place for it.
++	 */
++	static int flush_imports = -1;
++	if (flush_imports < 0) {
++		uint32_t on = 0;
++		(void)PE_parse_boot_argn("sweetgpuflush", &on, sizeof(on));
++		flush_imports = on ? 1 : 0;
++	}
++	if (flush_imports) {
+ 		const uint64_t *l3 = (const uint64_t *)sgu_l3_kva;
+ 		for (uint32_t i = 0; i < req->nr_bos; i++) {
+ 			const uint32_t h = sgu_hk_slot(bos[i].handle);

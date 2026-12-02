@@ -3289,3 +3289,12 @@ widget), the widget page with its blur materials, the App Library - all drawn by
 Metal.framework -> HakiosMetal (metal2vulkan) -> Turnip -> HakiosGPU on the a618. Owner: "more better and clean,
 no more white thing", but slow while moving/unlocking/swiping. Photos: evidence/2026-12-02-metal-ui-{1-lockscreen,
 2-widgets-blur,3-app-library}.jpg. Next: speed (GPU clock, fence wait by IRQ instead of 1 ms sleeps, telemetry).
+
+### 2026-12-02 22:07: backboardd telemetry on Metal (0176 boot)
+G commit-to-complete n=131 mean=1830364us max=8378ms; T pipeline n=155 total=15300ms (first-run compiles,
+cache miss213); J surface cache n=25 bytes=117669888; W BoImport failed 0xe00002c7 (the 0177 read-only case).
+Cause of the seconds: 0175 - Turnip lists every BO in every submit, so each submit flushed ~117 MB of imported
+surfaces page by page under sgu_lock. The frontend already does this in user space by IOSurface seed
+(NativeBridgeMetalFrontend.mm ~414, SweetMetal2's own sys_dcache_flush = dc civac).
+
+## 0178 - the per-submit import flush (0175) only with boot-arg sweetgpuflush=1

@@ -3160,3 +3160,16 @@ Build 46886334753 (0156-0171), ARGS='sweetgpu=18 sweetzap=1 sweetusb=2'. Scalar 
 0x100000, TIMESTAMP 3, HIGHEST_BANK_BIT 0xe, UBWC_SWIZZLE 6, MACROTILE 1; GEM_NEW/INFO/map/GEM_SUBMIT/WAIT_FENCE
 ALL PASS 3/3; `msm loop 30` 90/90 (the "window free 0 KiB, fence 0" in msm loop lines is the test not
 refreshing the scalar Info in msm mode, not a leak). Next: vktest (Turnip from metal-surya run 46886604832).
+
+### ***** 2026-12-02 18:27: VULKAN 1.3 ON THE A618 UNDER XNU - Turnip vktest ALL PASS *****
+Same 0171 kernel; metal-surya run 46886604832 (ios-vayu cabd902 Turnip + HakiosGPU KMD, unmodified).
+/var/root/vk/vktest /var/root/vk/libvulkan_freedreno.dylib:
+  loaded in 512 ms; PASS device: Turnip Adreno (TM) 618, Vulkan 1.3.354, driver 6801063, 2 memory types
+  PASS device created in 76 ms; PASS empty submit round trip mean 0.250 ms (40)
+  PASS fill+copy 1 MB: 0 wrong words, 36.06 ms
+  PASS compute (shader compiled on the phone in 15.1 ms): 0 wrong of 65536
+  PASS draw 256x256 (pipeline compiled on the phone 9.6 ms): 20808 red, 44728 blue, 0 other
+  ALL PASS: 0 failed. Kernel: "HakiosGPU client closed, 12 buffers freed".
+Note: the first try "hung" only because SSH/usbnet was not up yet after the reboot; run tests in the
+background to a file (`(./vktest ... > out.txt 2>&1 &); sleep 20; cat out.txt`).
+Next: m2vtest (metal2vulkan), then HakiosMetal.bundle as the system Metal device.

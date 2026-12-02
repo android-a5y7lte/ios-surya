@@ -3194,3 +3194,13 @@ m2vtest: result 0, compute bad 0/1000, render bad 0/64, import bad 0/4096 (0x7b 
 QuartzCore default.metallib (1014944 bytes): 141 functions, kernels 3 ok 4 failed, vertex/fragment pairs
 13 ok 8 failed (2.0 s) - identical to ios-vayu's run (the failures are bridge gaps: tile kernels, probe
 descriptor inputs). Next: HakiosMetal.bundle as Metal.framework's device; mtltest/surftest/cgtest.
+
+## 0173 - IOAcceleratorES for Metal.framework (boot-arg sweetmtl=1)
+
+- Metal finds a GPU only as a service of class IOAcceleratorES with MetalPluginName/MetalPluginClassName; it
+  loads /System/Library/Extensions/<MetalPluginName>.bundle. With sweetmtl=1 SweetGPU publishes one ("sgx",
+  HakiosMetal / HakiosMetalDevice, model "Adreno 618") after HakiosGPU. Without the boot-arg: nothing new.
+- HakiosMetal.bundle (metal-surya artifact) goes to /System/Library/Extensions/HakiosMetal.bundle; it opens
+  HakiosGPU via Turnip. /var/local/mtl2-clients lists which unsandboxed processes get a device ("*", "-NAME");
+  sandboxed processes that cannot read it get one. Log: /var/local/mtl2.log (if it exists, mode 666).
+- metal-surya now also builds vayu's mtltest/surftest/cgtest and caches the Rust bridge.

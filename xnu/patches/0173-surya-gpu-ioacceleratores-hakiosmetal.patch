@@ -1,0 +1,46 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -4804,6 +4804,18 @@ public:
+ 
+ OSDefineMetaClassAndStructors(HakiosGPU, IOService);
+ 
++/*
++ * 0173: Metal's GPU. MTLRegisterDevices() takes the services of class IOAcceleratorES (by that class name only),
++ * loads /System/Library/Extensions/<MetalPluginName>.bundle and makes MetalPluginClassName with
++ * -initWithAcceleratorPort:. HakiosMetal.bundle (SweetMetal2 + metal2vulkan + Turnip, from ios-vayu) then opens
++ * HakiosGPU itself. Only with boot-arg sweetmtl=1: without it no process sees a Metal device, as before.
++ */
++class IOAcceleratorES : public IOService {
++	OSDeclareDefaultStructors(IOAcceleratorES);
++};
++
++OSDefineMetaClassAndStructors(IOAcceleratorES, IOService);
++
+ IOReturn
+ HakiosGPU::newUserClient(task_t owningTask, void *securityID, UInt32 type, IOUserClient **handler)
+ {
+@@ -4951,6 +4963,23 @@ SweetGPU::start(IOService *provider)
+ 		if (hk != NULL && hk->init() && hk->attach(this)) {
+ 			hk->registerService();
+ 			printf("SWEET GPU: HakiosGPU service published (msm_drm struct calls -> SweetGPUHakiosGPU)\n");
++			uint32_t mtl = 0;
++			(void)PE_parse_boot_argn("sweetmtl", &mtl, sizeof(mtl));
++			IOAcceleratorES *accel = mtl == 1 ? new IOAcceleratorES : NULL;
++			if (accel != NULL && accel->init()) {
++				accel->setName("sgx");
++				accel->setProperty("MetalPluginName", "HakiosMetal");
++				accel->setProperty("MetalPluginClassName", "HakiosMetalDevice");
++				accel->setProperty("IOGLBundleName", "HakiosMetal");
++				accel->setProperty("model", "Adreno 618");
++				if (accel->attach(this)) {
++					accel->registerService();
++					printf("SWEET GPU: IOAcceleratorES published (Metal: HakiosMetal.bundle / HakiosMetalDevice)\n");
++				}
++			}
++			if (accel != NULL) {
++				accel->release();
++			}
+ 		} else if (hk != NULL) {
+ 			hk->release();
+ 		}

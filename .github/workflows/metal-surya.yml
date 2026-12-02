@@ -80,8 +80,16 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/metal-out"
           cp userland/turnip/out/vktest userland/turnip/out/v2test userland/turnip/out/libvulkan_freedreno.dylib "$GITHUB_WORKSPACE/metal-out/"
 
-      - name: Build metal2vulkan bridge (Rust)
+      - name: Cache metal2vulkan Rust bridge
+        id: m2v-cache
         if: inputs.bundle || github.event_name == 'push'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/metal-work/m2v-bridge/ios
+          key: m2v-bridge-ios-${{ runner.arch }}-${{ hashFiles('vayu/tools/build-m2v-bridge.sh', 'vayu/userland/metal2/bridge/**') }}
+
+      - name: Build metal2vulkan bridge (Rust)
+        if: (inputs.bundle || github.event_name == 'push') && steps.m2v-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           cd vayu
@@ -116,6 +124,17 @@ jobs:
           codesign -f -s - "$HB/libvulkan_freedreno.dylib"
           codesign -f -s - "$HB"
           cp userland/metal2/out/m2vtest "$GITHUB_WORKSPACE/metal-out/m2vtest"
+
+      - name: Build mtltest / surftest / cgtest (Metal.framework tests)
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          for t in mtltest surftest cgtest; do
+            xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -isysroot "$SDK" -fobjc-arc -O2 \
+              -o "metal-out/$t" "vayu/userland/metal2/test/$t.m" \
+              -framework Foundation -framework Metal -framework IOSurface -framework CoreGraphics \
+              -framework CoreText -framework ImageIO -framework CoreFoundation \
+              && codesign -f -s - "metal-out/$t" || echo "::warning::$t did not build"
+          done
 
       - name: List
         run: |

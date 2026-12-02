@@ -3237,3 +3237,12 @@ SweetMetal2). Likely: prepare() refuses the caller's mapping of a kernel IOSurfa
 around each surface import), so Turnip took the 0x7e HAKIOS_SURFACE path, which HakiosGPU does not serve.
 Turnip 0200 rewritten: 0x7b with the address first for every import (anon pages wired, IOSurface pages from
 the page tables per 0174), 0x7e only as the fallback. Kernel unchanged (0174 boot stays).
+
+### ***** 2026-12-02 21:00: METAL TEXTURES ON IOSURFACES WORK - surftest ALL PASS; cgtest 94108/960000 *****
+Kernel 0174 (run 46935289720), metal-surya run 46943615300 (Turnip 0200: 0x7b first).
+surftest: format 80 (BGRA8) 300x200 row 1216 and 1257x64 row 5056, format 554 (BGR10_XR) 1257x64: texture ->
+buffer 0 wrong, clear to red 0 wrong - all PASS (vayu: the same tests pass).
+cgtest (CoreGraphics into an IOSurface, QuartzCore renders it with Metal, against the CPU): 94108 of 960000
+bytes differ (was 657464 before the surface import; ios-vayu's best: 6272). mtl2.log: render target 600x400
+format 80 "com.apple.coreanimation.iosurface-destination", waitUntilScheduled waits.
+Next: look at /var/local/mtl/cg-gpu.png vs cg-cpu.png to see which drawing differs.

@@ -3282,3 +3282,10 @@ only read, not faulted in yet.
 ## 0177 - import read-only memory read-only
 - 0x7b: when prepare() for read+write fails, a kIODirectionOut descriptor (device reads) is prepared instead
   (faults the pages in); its PTEs get AP[2] (bit 7): the GPU can only read them.
+
+### ***** 2026-12-02 22:0x: THE iOS UI COMPOSITED BY METAL ON THE ADRENO 618 *****
+0176 boot, backboardd listed in /var/local/mtl2-clients and restarted: lock screen (clock, date, battery
+widget), the widget page with its blur materials, the App Library - all drawn by backboardd through
+Metal.framework -> HakiosMetal (metal2vulkan) -> Turnip -> HakiosGPU on the a618. Owner: "more better and clean,
+no more white thing", but slow while moving/unlocking/swiping. Photos: evidence/2026-12-02-metal-ui-{1-lockscreen,
+2-widgets-blur,3-app-library}.jpg. Next: speed (GPU clock, fence wait by IRQ instead of 1 ms sleeps, telemetry).

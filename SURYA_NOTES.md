@@ -3246,3 +3246,10 @@ cgtest (CoreGraphics into an IOSurface, QuartzCore renders it with Metal, agains
 bytes differ (was 657464 before the surface import; ios-vayu's best: 6272). mtl2.log: render target 600x400
 format 80 "com.apple.coreanimation.iosurface-destination", waitUntilScheduled waits.
 Next: look at /var/local/mtl/cg-gpu.png vs cg-cpu.png to see which drawing differs.
+cg-gpu.png vs cg-cpu.png (evidence/2026-12-02-cgtest-gpu-vs-cpu-checkerboard-torn.jpg): bars, gradient, text,
+ellipses identical; only the checkerboard IMAGE is torn in blocks/strips = the CPU's cached writes to an
+imported (0x7b) buffer not yet in RAM when the uncached GPU reads it.
+
+## 0175 - clean + invalidate imported buffers before each submission naming them
+- As hakios kHakiosHost: in GEM_SUBMIT, for every listed BO with user=true, flush_dcache64(pa, 4 KiB, phys) for
+  each page from our own PTEs. Kernel buffers (write-combined) are skipped.

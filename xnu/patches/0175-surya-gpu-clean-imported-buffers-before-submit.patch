@@ -1,0 +1,40 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -79,6 +79,7 @@ extern "C" uint64_t kvtophys(vm_offset_t va);
+ extern "C" void pmap_set_cache_attributes(ppnum_t pn, unsigned int attr);
+ extern "C" ppnum_t pmap_find_phys(struct pmap *pmap, addr64_t va);
+ extern "C" struct pmap *get_task_pmap(task_t task);
++extern "C" void flush_dcache64(addr64_t addr, unsigned length, int phys);
+ /* osfmk/arm/memory_types.h: VM_MEM_NOT_CACHEABLE|VM_MEM_COHERENT. Not included
+  * directly because that header is not reachable from iokit. */
+ #define SURYA_VM_WIMG_WCOMB 0x6u
+@@ -4614,6 +4615,28 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 			goto unlock;
+ 		}
+ 	}
++	/*
++	 * 0175: imported buffers (0x7b) are the caller's ordinary cached memory, and the GPU's mappings are uncached:
++	 * what the CPU wrote may still sit in its caches (cgtest's checkerboard image came out torn in blocks). As
++	 * hakios (kHakiosHost): every imported buffer a submission names is cleaned and invalidated by its physical
++	 * pages (from our PTEs) first - the clean makes the CPU's data visible, the invalidate lets the CPU read what
++	 * the GPU writes afterwards. Kernel buffers are write-combined and need none of it.
++	 */
++	{
++		const uint64_t *l3 = (const uint64_t *)sgu_l3_kva;
++		for (uint32_t i = 0; i < req->nr_bos; i++) {
++			const uint32_t h = sgu_hk_slot(bos[i].handle);
++			if (h >= SGU_MAX_BUFFERS || !sgu_buf[h].user) {
++				continue;
++			}
++			for (uint32_t p = 0; p < sgu_buf[h].units * 4u; p++) {
++				const uint64_t pte = l3[sgu_buf[h].first_unit * 4u + p];
++				if (pte != 0) {
++					flush_dcache64((addr64_t)(pte & 0x0000fffffffff000ull), 0x1000u, 1);
++				}
++			}
++		}
++	}
+ 	seq = ++sgu_seq;
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	for (uint32_t i = 0; i < req->nr_cmds; i++) {

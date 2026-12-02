@@ -3047,3 +3047,15 @@ CP_SET_MODE/SET_DRAW_STATE/LOAD_STATE6 (indirect shader loads), VFD (no attribut
 rasterizer, FS, RB/CCU into a linear RGBA8 sysmem target, CCU flush, bit-31 fence.
 Next rungs: an interpolated-colour triangle (varyings), a textured quad (TEX/samplers), then a stream
 per frame from a user client (IOAccelerator / hakios-metal's Darwin path).
+
+### Patch 0167: G13 (varyings) + G14 (texture) beside G12, one build
+tools/g12gen now emits three cases into one header (struct g12_case table): flat (tri_flat, 3 vertices,
+566 words), colour (tri_color_vs + tri_color_fs: a quad of two triangles, red/green/blue per vertex,
+interpolated; 566 words) and texture (tri_color_vs + tri_tex_fs: the same quad sampling a 4x4 RGBA8 texture
+at in.color.xy, nearest/clamp sampler; 581 words, +LOAD_STATE6 of sampler/descriptor from its table,
+descriptor -> texture at 0x40070000). Targets 0x40040000 / 0x40050000 / 0x40060000 (fake iova order).
+16 distinct texels: R = 0x40*col+0x20, G = 0x40*row+0x20, B = 0x80+8*idx.
+Kernel: one 0x1c000 WCOMB block (per case 0x8000, texture at 0x18000), per-case fence 0x612d0001+c;
+checks: G12 lit 2016 + one colour; G13 lit 4096 + >1000 colour changes along rows; G14 lit 4096, every
+pixel one of the 16 texels, >= 4 texels used. 8x16 hash-ASCII picture each; the three shown 4x side by
+side at y 1400, held 5 s. sweetg12=BITMASK (default 7).

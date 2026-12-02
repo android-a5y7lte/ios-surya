@@ -3107,3 +3107,15 @@ to the kernel's G12-G14. One run used 60 of the 128 window slots (16 KiB per buf
 boot until buffers can be freed (needs an SMMU TLB invalidate).
 Step 3 next: a Metal device for iOS - hakios-metal (route A; ios-vayu commits 3717d7d/c441dcc show HakiosMetal.bundle
 on SM8150) on top of this user client; first: Free + TLB invalidate, a bigger window, an IRQ for fences.
+
+### Patch 0169: user window 16 MiB, Free + TLB invalidate, sleeping Wait; sweetgpu-test loop N
+- Window: eight L3 tables of our own (kmem 32 KiB, WCOMB) under the shared L2 entries 0x202..0x209 =
+  GPU va 0x40400000..0x413fffff (checked empty before use; else no user client). 0168's slots 0x80..0xff unused now.
+- Alloc: first-fit over 1024 units of 16 KiB; handle = index into 256 buffer records (owner = the connection).
+- Free(handle) (selector 4): PTEs zeroed, TLBIASID(ASID 2) + TLBSYNC + TLBSTATUS poll on the CP context bank
+  (cp_memory_and_context's sequence; its cb is kept in sweet_gpu_smmu_cb), units released, md released.
+  clientClose waits for the last seq, then frees everything that connection still holds.
+- Wait: ~200 us spin, then IOSleep(1) per look, 10 s cap. Still no GPU IRQ: the port has no interrupt plumbing
+  (no IOInterruptEventSource user anywhere) - that is its own job.
+- Info out[5] = window size. sweetgpu-test unmaps + frees each buffer after its draw; `sweetgpu-test loop N`
+  runs the three draws N times: reused VAs over new pages would fail if the TLB invalidate did not work.

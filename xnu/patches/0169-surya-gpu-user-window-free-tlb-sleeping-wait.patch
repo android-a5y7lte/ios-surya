@@ -1,0 +1,477 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -1464,6 +1464,7 @@ static uint32_t cp_wptr;                /* dwords written into the ring */
+  * blit verifies (the CP, the ring, the SMMU context and the 2D/3D paths all work by then). */
+ static vm_offset_t sweet_gpu_core;
+ static bool sweet_gpu_ready;
++static vm_offset_t sweet_gpu_smmu_cb;   /* 0169: the CP's context bank, for TLB invalidates after a Free */
+ 
+ static uint32_t
+ cp_rd(vm_offset_t core, uint32_t word)
+@@ -1658,6 +1659,7 @@ cp_memory_and_context(void)
+ 		IODelay(10);
+ 	}
+ 	smmu_wr(cb, SMMU_CB_SCTLR, SMMU_SCTLR_ON);
++	sweet_gpu_smmu_cb = cb;
+ 	smmu_wr(s, SMMU_S2CR0 + 4u * CP_SMMU_MATCH, SMMU_S2CR_PRIV | CP_SMMU_CTX);
+ 	smmu_wr(s, SMMU_SMR0 + 4u * CP_SMMU_MATCH, SMMU_SMR_VALID | CP_SMMU_STREAM);
+ 
+@@ -3921,31 +3923,39 @@ sweet_gpu_g7_zap_and_submit(vm_offset_t core)
+ 
+ 
+ /*
+- * 0168: SweetGPUUserClient - user space submits its own command buffers.
++ * 0168/0169: SweetGPUUserClient - user space submits its own command buffers.
+  *
+- * The shape follows NativeAdreno's user-client ABI (xVanTuring/Adreno610, MIT: buffers, Submit, a fence),
+- * kept to four calls:
+- *   0 Info   -> out: ready, chip id, user window base, free bytes in it, last fence seen
+- *   1 Alloc  in: size -> out: handle, gpu va, size (rounded to 16 KiB). Map it with IOConnectMapMemory64(type =
+- *            handle). Write-combined (as the CP block), so the CPU's stores and the GPU's reads meet in memory.
++ * The shape follows NativeAdreno's user-client ABI (xVanTuring/Adreno610, MIT: buffers, Submit, a fence):
++ *   0 Info   -> out: ready, chip id, window base, free bytes, last fence, window size
++ *   1 Alloc  in: size -> out: handle, gpu va, size (16 KiB units). Map with IOConnectMapMemory64(type = handle).
++ *            Write-combined, so the CPU's stores and the GPU's reads meet in memory.
+  *   2 Submit in: gpu va, dwords -> out: seq. CP_INDIRECT_BUFFER to the caller's words, then the CCU flush and a
+  *            bit-31 CACHE_FLUSH_TS writing seq (0165's form) to the fence word.
+- *   3 Wait   in: seq, timeout ms -> out: fence value; kIOReturnTimeout if it has not reached seq.
+- * The buffers live in the CP context's L3 slots 0x80..0xff (GPU va 0x40080000..0x400fffff, 512 KiB) and are
+- * not handed out twice in a boot: those slots were never valid before, so the SMMU has nothing stale and no
+- * TLB invalidate is needed yet. One lock serialises the ring.
++ *   3 Wait   in: seq, timeout ms -> out: fence. Spins 200 us, then sleeps 1 ms between looks (no GPU IRQ yet:
++ *            this port has no interrupt plumbing for it).
++ *   4 Free   in: handle. PTEs cleared, the context's TLB invalidated (TLBIASID + TLBSYNC, as at CP setup),
++ *            the slots reused. Closing the connection waits for the GPU and frees whatever it still holds.
++ * 0169: the window is 16 MiB at 0x40400000 - eight L3 tables of our own under the shared L2 (entries
++ * 0x202..0x209), not the boot steps' L3. One lock serialises the ring and the tables.
+  */
+-#define SGU_VA_BASE       0x40080000u
+-#define SGU_SLOT_FIRST    0x80u
+-#define SGU_SLOTS         0x80u
+-#define SGU_FENCE_OFF     0x380u                  /* in the CP scratch page */
+-#define SGU_MAX_BUFFERS   64u
++#define SGU_VA_BASE       0x40400000u
++#define SGU_L3_TABLES     8u                       /* 2 MiB each */
++#define SGU_UNIT          0x4000u                  /* allocation unit: one 16 KiB CPU page */
++#define SGU_UNITS         (SGU_L3_TABLES * 0x200000u / SGU_UNIT)    /* 1024 */
++#define SGU_FENCE_OFF     0x380u                   /* in the CP scratch page */
++#define SGU_MAX_BUFFERS   256u
++
++struct sgu_buffer {
++	IOBufferMemoryDescriptor *md;
++	const void *owner;
++	uint32_t first_unit, units;
++};
+ 
+ static IOLock *sgu_lock;
+-static uint32_t sgu_next_slot;                    /* bump allocator over the 128 slots */
++static vm_offset_t sgu_l3_kva;                     /* the eight L3 tables, 32 KiB, write-combined */
++static uint32_t sgu_used[SGU_UNITS / 32u];
+ static uint32_t sgu_seq;
+-static IOBufferMemoryDescriptor *sgu_buf[SGU_MAX_BUFFERS];
+-static uint32_t sgu_nbuf;
++static struct sgu_buffer sgu_buf[SGU_MAX_BUFFERS];
+ 
+ class SweetGPUUserClient : public IOUserClient {
+ 	OSDeclareDefaultStructors(SweetGPUUserClient);
+@@ -3957,28 +3967,6 @@ public:
+ };
+ OSDefineMetaClassAndStructors(SweetGPUUserClient, IOUserClient);
+ 
+-IOReturn
+-SweetGPUUserClient::clientClose(void)
+-{
+-	terminate();
+-	return kIOReturnSuccess;
+-}
+-
+-IOReturn
+-SweetGPUUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
+-{
+-	IOLockLock(sgu_lock);
+-	IOBufferMemoryDescriptor *b = type < sgu_nbuf ? sgu_buf[type] : NULL;
+-	IOLockUnlock(sgu_lock);
+-	if (b == NULL) {
+-		return kIOReturnBadArgument;
+-	}
+-	b->retain();
+-	*memory = b;
+-	*options = 0;
+-	return kIOReturnSuccess;
+-}
+-
+ static volatile uint32_t *
+ sgu_fence(void)
+ {
+@@ -3994,46 +3982,167 @@ sgu_fence_read(void)
+ 	return *f;
+ }
+ 
++static bool
++sgu_unit_used(uint32_t u)
++{
++	return (sgu_used[u / 32u] >> (u % 32u)) & 1u;
++}
++
++static void
++sgu_mark(uint32_t first, uint32_t n, bool used)
++{
++	for (uint32_t u = first; u < first + n; u++) {
++		if (used) {
++			sgu_used[u / 32u] |= 1u << (u % 32u);
++		} else {
++			sgu_used[u / 32u] &= ~(1u << (u % 32u));
++		}
++	}
++}
++
++static uint32_t
++sgu_free_bytes(void)
++{
++	uint32_t n = 0;
++	for (uint32_t u = 0; u < SGU_UNITS; u++) {
++		n += sgu_unit_used(u) ? 0u : 1u;
++	}
++	return n * SGU_UNIT;
++}
++
++/* the context's TLB: drop what it cached for our ASID (the sequence the CP setup uses) */
++static void
++sgu_tlb_invalidate(void)
++{
++	smmu_wr(sweet_gpu_smmu_cb, SMMU_CB_TLBIASID, CP_SMMU_ASID);
++	smmu_wr(sweet_gpu_smmu_cb, SMMU_CB_TLBSYNC, 1);
++	for (int i = 0; i < 500; i++) {
++		if ((smmu_rd(sweet_gpu_smmu_cb, SMMU_CB_TLBSTATUS) & 1u) == 0u) {
++			break;
++		}
++		IODelay(10);
++	}
++}
++
++/* wait for the fence to reach seq: a short spin, then 1 ms sleeps */
++static IOReturn
++sgu_wait_seq(uint32_t seq, uint64_t timeout_ms, uint32_t *fence_out)
++{
++	if (timeout_ms > 10000u) {
++		timeout_ms = 10000u;
++	}
++	uint32_t v = 0;
++	for (int i = 0; i < 10; i++) {
++		v = sgu_fence_read();
++		if ((int32_t)(v - seq) >= 0) {
++			*fence_out = v;
++			return kIOReturnSuccess;
++		}
++		IODelay(20);
++	}
++	for (uint64_t ms = 0; ms < timeout_ms; ms++) {
++		IOSleep(1);
++		v = sgu_fence_read();
++		if ((int32_t)(v - seq) >= 0) {
++			*fence_out = v;
++			return kIOReturnSuccess;
++		}
++	}
++	*fence_out = v;
++	printf("SWEET GPU: user wait for %u timed out: fence %u rptr %u wptr %u rbbm_status 0x%08x\n", seq, v,
++	    cp_rd(sweet_gpu_core, A6XX_CP_RB_RPTR), cp_wptr, cp_rd(sweet_gpu_core, 0x0210u));
++	return kIOReturnTimeout;
++}
++
+ static IOReturn
+-sgu_alloc(uint64_t size, uint64_t *handle, uint64_t *gpuva, uint64_t *outsize)
++sgu_alloc(const void *owner, uint64_t size, uint64_t *handle, uint64_t *gpuva, uint64_t *outsize)
+ {
+-	if (size == 0 || size > (uint64_t)SGU_SLOTS * 0x1000u) {
++	if (size == 0 || size > (uint64_t)SGU_UNITS * SGU_UNIT) {
+ 		return kIOReturnBadArgument;
+ 	}
+-	const vm_size_t bytes = round_page((vm_size_t)size);        /* 16 KiB pages */
+-	const uint32_t slots = (uint32_t)(bytes >> 12);
++	const uint32_t units = (uint32_t)((size + SGU_UNIT - 1u) / SGU_UNIT);
++	const vm_size_t bytes = (vm_size_t)units * SGU_UNIT;
++	IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::withOptions(
++	    kIODirectionInOut | kIOMemoryKernelUserShared, bytes, SGU_UNIT);
++	if (md == NULL) {
++		return kIOReturnNoMemory;
++	}
++	bzero(md->getBytesNoCopy(), bytes);
+ 	IOLockLock(sgu_lock);
+-	if (sgu_nbuf >= SGU_MAX_BUFFERS || sgu_next_slot + slots > SGU_SLOTS) {
+-		IOLockUnlock(sgu_lock);
+-		return kIOReturnNoSpace;
++	uint32_t h = SGU_MAX_BUFFERS;
++	for (uint32_t i = 0; i < SGU_MAX_BUFFERS; i++) {
++		if (sgu_buf[i].md == NULL) {
++			h = i;
++			break;
++		}
+ 	}
+-	IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::withOptions(
+-	    kIODirectionInOut | kIOMemoryKernelUserShared, bytes, PAGE_SIZE);
+-	if (b == NULL) {
++	uint32_t first = SGU_UNITS;
++	for (uint32_t u = 0; h < SGU_MAX_BUFFERS && u + units <= SGU_UNITS; u++) {
++		uint32_t k = 0;
++		while (k < units && !sgu_unit_used(u + k)) {
++			k++;
++		}
++		if (k == units) {
++			first = u;
++			break;
++		}
++		u += k;                                  /* skip past the used unit */
++	}
++	if (h == SGU_MAX_BUFFERS || first == SGU_UNITS) {
+ 		IOLockUnlock(sgu_lock);
+-		return kIOReturnNoMemory;
++		md->release();
++		return kIOReturnNoSpace;
+ 	}
+-	bzero(b->getBytesNoCopy(), bytes);
+-	uint64_t *l3 = (uint64_t *)(cp_block_kva + CP_BLK_L3);
+-	const uint32_t first = sgu_next_slot;
+-	for (uint32_t k = 0; k < slots; k++) {
++	uint64_t *l3 = (uint64_t *)sgu_l3_kva;   /* the eight tables back to back: slot = unit * 4 + k */
++	for (uint32_t p = 0; p < units * 4u; p++) {
+ 		IOByteCount seglen = 0;
+-		addr64_t pa = b->getPhysicalSegment((IOByteCount)k * 0x1000u, &seglen, kIOMemoryMapperNone);
+-		if ((k * 0x1000u) % PAGE_SIZE == 0) {
++		addr64_t pa = md->getPhysicalSegment((IOByteCount)p * 0x1000u, &seglen, kIOMemoryMapperNone);
++		if ((p & 3u) == 0u) {
+ 			pmap_set_cache_attributes((ppnum_t)(pa >> PAGE_SHIFT), SURYA_VM_WIMG_WCOMB);
+ 		}
+-		l3[SGU_SLOT_FIRST + first + k] = (uint64_t)pa | PTE_CP | PTE_PAGE;
+-	}
+-	to_memory(cp_block_kva + CP_BLK_L3, 0x1000u);
+-	to_memory((vm_offset_t)b->getBytesNoCopy(), bytes);
+-	sgu_next_slot += slots;
+-	*handle = sgu_nbuf;
+-	sgu_buf[sgu_nbuf++] = b;
+-	*gpuva = SGU_VA_BASE + ((uint64_t)first << 12);
++		l3[first * 4u + p] = (uint64_t)pa | PTE_CP | PTE_PAGE;
++	}
++	to_memory(sgu_l3_kva, SGU_L3_TABLES * 0x1000u);
++	to_memory((vm_offset_t)md->getBytesNoCopy(), bytes);
++	sgu_mark(first, units, true);
++	sgu_buf[h].md = md;
++	sgu_buf[h].owner = owner;
++	sgu_buf[h].first_unit = first;
++	sgu_buf[h].units = units;
++	IOLockUnlock(sgu_lock);
++	*handle = h;
++	*gpuva = SGU_VA_BASE + (uint64_t)first * SGU_UNIT;
+ 	*outsize = bytes;
++	return kIOReturnSuccess;
++}
++
++/* with sgu_lock held */
++static void
++sgu_free_locked(uint32_t h)
++{
++	struct sgu_buffer *b = &sgu_buf[h];
++	uint64_t *l3 = (uint64_t *)sgu_l3_kva;
++	for (uint32_t p = 0; p < b->units * 4u; p++) {
++		l3[b->first_unit * 4u + p] = 0;
++	}
++	to_memory(sgu_l3_kva, SGU_L3_TABLES * 0x1000u);
++	sgu_tlb_invalidate();
++	sgu_mark(b->first_unit, b->units, false);
++	b->md->release();
++	b->md = NULL;
++	b->owner = NULL;
++}
++
++static IOReturn
++sgu_free(const void *owner, uint64_t handle)
++{
++	IOLockLock(sgu_lock);
++	if (handle >= SGU_MAX_BUFFERS || sgu_buf[handle].md == NULL || sgu_buf[handle].owner != owner) {
++		IOLockUnlock(sgu_lock);
++		return kIOReturnBadArgument;
++	}
++	sgu_free_locked((uint32_t)handle);
+ 	IOLockUnlock(sgu_lock);
+-	printf("SWEET GPU: user alloc #%llu %llu bytes at gpu va 0x%08llx\n", (unsigned long long)*handle,
+-	    (unsigned long long)bytes, (unsigned long long)*gpuva);
+ 	return kIOReturnSuccess;
+ }
+ 
+@@ -4041,7 +4150,7 @@ static IOReturn
+ sgu_submit(uint64_t gpuva, uint64_t dwords, uint64_t *seq_out)
+ {
+ 	if (gpuva < SGU_VA_BASE || dwords == 0 || dwords > 0xfffffu ||
+-	    gpuva + dwords * 4u > SGU_VA_BASE + ((uint64_t)SGU_SLOTS << 12)) {
++	    gpuva + dwords * 4u > (uint64_t)SGU_VA_BASE + (uint64_t)SGU_UNITS * SGU_UNIT) {
+ 		return kIOReturnBadArgument;
+ 	}
+ 	IOLockLock(sgu_lock);
+@@ -4070,25 +4179,43 @@ sgu_submit(uint64_t gpuva, uint64_t dwords, uint64_t *seq_out)
+ 	return kIOReturnSuccess;
+ }
+ 
+-static IOReturn
+-sgu_wait(uint64_t seq, uint64_t timeout_ms, uint64_t *fence_out)
++IOReturn
++SweetGPUUserClient::clientClose(void)
+ {
+-	uint32_t v = 0;
+-	if (timeout_ms > 10000u) {
+-		timeout_ms = 10000u;            /* a busy wait in the kernel: 10 s at most */
+-	}
+-	for (uint64_t us = 0; us <= timeout_ms * 1000u; us += 50) {
+-		v = sgu_fence_read();
+-		if ((int32_t)(v - (uint32_t)seq) >= 0) {
+-			*fence_out = v;
+-			return kIOReturnSuccess;
++	/* let the GPU finish what was submitted, then give back what this connection still holds */
++	uint32_t fence = 0;
++	(void)sgu_wait_seq(sgu_seq, 1000, &fence);
++	unsigned n = 0;
++	IOLockLock(sgu_lock);
++	for (uint32_t i = 0; i < SGU_MAX_BUFFERS; i++) {
++		if (sgu_buf[i].md != NULL && sgu_buf[i].owner == this) {
++			sgu_free_locked(i);
++			n++;
+ 		}
+-		IODelay(50);
+ 	}
+-	*fence_out = v;
+-	printf("SWEET GPU: user wait for %llu timed out: fence %u rptr %u wptr %u rbbm_status 0x%08x\n", (unsigned long long)seq, v,
+-	    cp_rd(sweet_gpu_core, A6XX_CP_RB_RPTR), cp_wptr, cp_rd(sweet_gpu_core, 0x0210u));
+-	return kIOReturnTimeout;
++	IOLockUnlock(sgu_lock);
++	if (n) {
++		printf("SWEET GPU: user client closed, %u buffers freed\n", n);
++	}
++	terminate();
++	return kIOReturnSuccess;
++}
++
++IOReturn
++SweetGPUUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
++{
++	IOLockLock(sgu_lock);
++	IOBufferMemoryDescriptor *b = (type < SGU_MAX_BUFFERS && sgu_buf[type].owner == this) ? sgu_buf[type].md : NULL;
++	if (b != NULL) {
++		b->retain();
++	}
++	IOLockUnlock(sgu_lock);
++	if (b == NULL) {
++		return kIOReturnBadArgument;
++	}
++	*memory = b;
++	*options = 0;
++	return kIOReturnSuccess;
+ }
+ 
+ IOReturn
+@@ -4098,7 +4225,7 @@ SweetGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
+ 	const uint64_t *in = args->scalarInput;
+ 	uint64_t *out = args->scalarOutput;
+ 	const uint32_t nin = args->scalarInputCount, nout = args->scalarOutputCount;
+-	if (!sweet_gpu_ready) {
++	if (!sweet_gpu_ready || sgu_l3_kva == 0) {
+ 		return kIOReturnNotReady;
+ 	}
+ 	switch (selector) {
+@@ -4110,30 +4237,73 @@ SweetGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
+ 		out[1] = 0x06010800u;
+ 		out[2] = SGU_VA_BASE;
+ 		IOLockLock(sgu_lock);
+-		out[3] = (uint64_t)(SGU_SLOTS - sgu_next_slot) << 12;
++		out[3] = sgu_free_bytes();
+ 		IOLockUnlock(sgu_lock);
+ 		out[4] = sgu_fence_read();
++		if (nout >= 6) {
++			out[5] = (uint64_t)SGU_UNITS * SGU_UNIT;
++		}
+ 		return kIOReturnSuccess;
+ 	case 1:         /* Alloc */
+ 		if (nin < 1 || nout < 3) {
+ 			return kIOReturnBadArgument;
+ 		}
+-		return sgu_alloc(in[0], &out[0], &out[1], &out[2]);
++		return sgu_alloc(this, in[0], &out[0], &out[1], &out[2]);
+ 	case 2:         /* Submit */
+ 		if (nin < 2 || nout < 1) {
+ 			return kIOReturnBadArgument;
+ 		}
+ 		return sgu_submit(in[0], in[1], &out[0]);
+-	case 3:         /* Wait */
++	case 3: {       /* Wait */
+ 		if (nin < 2 || nout < 1) {
+ 			return kIOReturnBadArgument;
+ 		}
+-		return sgu_wait(in[0], in[1], &out[0]);
++		uint32_t fence = 0;
++		IOReturn r = sgu_wait_seq((uint32_t)in[0], in[1], &fence);
++		out[0] = fence;
++		return r;
++	}
++	case 4:         /* Free */
++		if (nin < 1) {
++			return kIOReturnBadArgument;
++		}
++		return sgu_free(this, in[0]);
+ 	default:
+ 		return kIOReturnUnsupported;
+ 	}
+ }
+ 
++/* at publish: our own eight L3 tables under the shared L2 */
++static bool
++sgu_window_init(void)
++{
++	uint64_t *l2 = (uint64_t *)(gmu_tables_kva + 0x1000u);
++	const uint32_t first = (SGU_VA_BASE >> 21) & 0x1ffu;
++	for (uint32_t t = 0; t < SGU_L3_TABLES; t++) {
++		if (l2[first + t] != 0) {
++			printf("SWEET GPU: user window L2[0x%x] already used (0x%llx); no user client\n", first + t,
++			    (unsigned long long)l2[first + t]);
++			return false;
++		}
++	}
++	const vm_size_t bytes = round_page((vm_size_t)SGU_L3_TABLES * 0x1000u);
++	if (kmem_alloc(kernel_map, &sgu_l3_kva, bytes, (kma_flags_t)(KMA_KOBJECT | KMA_ZERO | KMA_DATA),
++	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++		sgu_l3_kva = 0;
++		return false;
++	}
++	for (vm_size_t off = 0; off < bytes; off += PAGE_SIZE) {
++		pmap_set_cache_attributes((ppnum_t)(kvtophys(sgu_l3_kva + off) >> PAGE_SHIFT), SURYA_VM_WIMG_WCOMB);
++	}
++	to_memory(sgu_l3_kva, bytes);
++	for (uint32_t t = 0; t < SGU_L3_TABLES; t++) {
++		l2[first + t] = kvtophys(sgu_l3_kva + (vm_offset_t)t * 0x1000u) | PTE_TABLE;
++	}
++	to_memory(gmu_tables_kva, PAGE_SIZE);
++	sgu_tlb_invalidate();
++	return true;
++}
++
+ bool
+ SweetGPU::start(IOService *provider)
+ {
+@@ -4212,15 +4382,15 @@ SweetGPU::start(IOService *provider)
+ 		if (stage > 9) { stage = 9; }
+ 		sweet_gpu_g4d_hfi(stage);
+ 	}
+-	if (sweet_gpu_ready) {
+-		/* 0168: the boot chain left the CP running; let user space submit (SweetGPUUserClient) */
++	if (sweet_gpu_ready && sweet_gpu_smmu_cb != 0 && sgu_window_init()) {
++		/* 0168/0169: the boot chain left the CP running; let user space submit (SweetGPUUserClient) */
+ 		sgu_lock = IOLockAlloc();
+ 		*sgu_fence() = 0;
+ 		to_memory(cp_block_kva + CP_BLK_SCRATCH, 0x1000u);
+ 		setProperty(kIOUserClientClassKey, "SweetGPUUserClient");
+ 		registerService();
+-		printf("SWEET GPU: user client published (SweetGPUUserClient: Info/Alloc/Submit/Wait, window 0x%08x, %u KiB)\n",
+-		    SGU_VA_BASE, SGU_SLOTS * 4u);
++		printf("SWEET GPU: user client published (SweetGPUUserClient: Info/Alloc/Submit/Wait/Free, window 0x%08x, %u MiB)\n",
++		    SGU_VA_BASE, SGU_UNITS * SGU_UNIT / (1024u * 1024u));
+ 	}
+ 	return true;
+ }

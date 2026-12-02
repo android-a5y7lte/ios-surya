@@ -7,6 +7,8 @@
  * buffers is moved to this process's buffer, then Submit and Wait, and the target is checked pixel by pixel.
  *
  *   sweetgpu-test        all three        sweetgpu-test 0|1|2   one of them
+ *   sweetgpu-test loop N  all three N times, every buffer freed and allocated again (0169): a TLB that kept
+ *                         an old page would show up as wrong pixels in a later round
  *
  * Freestanding (built on Linux like suryablur: tools/sweetgpu-test/build.sh), ad-hoc signed.
  */
@@ -29,6 +31,8 @@ extern kern_return_t IOConnectCallScalarMethod(io_connect_t connection, uint32_t
     uint32_t inputCnt, uint64_t *output, uint32_t *outputCnt);
 extern kern_return_t IOConnectMapMemory64(io_connect_t connect, uint32_t memoryType, mach_port_t intoTask,
     mach_vm_address_t *atAddress, mach_vm_size_t *ofSize, uint32_t options);
+extern kern_return_t IOConnectUnmapMemory64(io_connect_t connect, uint32_t memoryType, mach_port_t fromTask,
+    mach_vm_address_t atAddress);
 extern kern_return_t IOObjectRelease(io_object_t object);
 
 #include "SweetG12Stream.h"
@@ -36,6 +40,7 @@ extern kern_return_t IOObjectRelease(io_object_t object);
 struct buf { uint64_t handle, gpuva, size; volatile uint32_t *cpu; };
 
 static io_connect_t conn;
+static int verbose = 1;
 
 static kern_return_t call(uint32_t sel, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t nout)
 {
@@ -65,6 +70,16 @@ static int alloc(uint64_t size, struct buf *b)
 	return 0;
 }
 
+static void release(struct buf *b)
+{
+	if (b->cpu == 0) return;
+	IOConnectUnmapMemory64(conn, (uint32_t)b->handle, mach_task_self_, (mach_vm_address_t)(uintptr_t)b->cpu);
+	uint64_t in[1] = { b->handle };
+	kern_return_t kr = call(4, in, 1, 0, 0);
+	if (kr != 0) printf("  Free(%llu) failed: 0x%x\n", (unsigned long long)b->handle, kr);
+	b->cpu = 0;
+}
+
 /* the kernel's buffers of one case, and where this process put them */
 struct reloc { uint32_t from, size; uint64_t to; };
 
@@ -82,11 +97,12 @@ static int run(uint32_t c)
 {
 	const struct g12_case *k = &g12_cases[c];
 	const char *name = c == 0 ? "flat triangle" : c == 1 ? "interpolated colours" : "textured quad";
-	printf("case %u (%s): %u stream words\n", c, name, k->nstream);
-	struct buf vs, fs, table, target, stream, tex;
+	if (verbose) printf("case %u (%s): %u stream words\n", c, name, k->nstream);
+	struct buf vs = {0}, fs = {0}, table = {0}, target = {0}, stream = {0}, tex = {0};
+	int result = 1;
 	if (alloc(0x1000, &vs) || alloc(0x1000, &fs) || alloc(0x2000, &table) || alloc(0x4000, &target) ||
 	    alloc(k->nstream * 4u, &stream) || (k->kind == 2 && alloc(0x1000, &tex))) {
-		return 1;
+		goto out;
 	}
 	struct reloc r[5] = {
 		{ k->vs_va, 0x1000, vs.gpuva }, { k->fs_va, 0x1000, fs.gpuva }, { k->table_va, 0x2000, table.gpuva },
@@ -109,7 +125,7 @@ static int run(uint32_t c)
 	if (k->kind == 2) {
 		for (uint32_t i = 0; i < sizeof(g12_texwords) / 4u; i++) tex.cpu[i] = g12_texwords[i];
 	}
-	printf("  buffers: vs 0x%08llx fs 0x%08llx table 0x%08llx target 0x%08llx stream 0x%08llx; %u addresses moved\n",
+	if (verbose) printf("  buffers: vs 0x%08llx fs 0x%08llx table 0x%08llx target 0x%08llx stream 0x%08llx; %u addresses moved\n",
 	    (unsigned long long)vs.gpuva, (unsigned long long)fs.gpuva, (unsigned long long)table.gpuva,
 	    (unsigned long long)target.gpuva, (unsigned long long)stream.gpuva, moved);
 
@@ -117,13 +133,14 @@ static int run(uint32_t c)
 	kern_return_t kr = call(2, in, 2, &seq, 1);
 	if (kr != 0) {
 		printf("  Submit failed: 0x%x\n", kr);
-		return 1;
+		goto out;
 	}
 	uint64_t win[2] = { seq, 2000 }, fence = 0;
 	kr = call(3, win, 2, &fence, 1);
-	printf("  Submit -> seq %llu; Wait -> 0x%x, fence %llu\n", (unsigned long long)seq, kr, (unsigned long long)fence);
+	if (verbose || kr != 0)
+		printf("  Submit -> seq %llu; Wait -> 0x%x, fence %llu\n", (unsigned long long)seq, kr, (unsigned long long)fence);
 	if (kr != 0) {
-		return 1;
+		goto out;
 	}
 	const uint32_t npx = 64u * 64u;
 	uint32_t lit = 0, first = 0, other = 0, steps = 0, intex = 0, used = 0;
@@ -141,18 +158,18 @@ static int run(uint32_t c)
 	int pass;
 	if (k->kind == 0) {
 		pass = lit == 2016u && other == 0;
-		printf("  lit %u/4096, one colour 0x%08x, %u other\n", lit, first, other);
+		if (verbose || !pass) printf("  lit %u/4096, one colour 0x%08x, %u other\n", lit, first, other);
 	} else if (k->kind == 1) {
 		pass = lit == npx && steps > 1000u;
-		printf("  lit %u/4096, %u colour changes along rows, corners 0x%08x 0x%08x 0x%08x 0x%08x\n", lit, steps,
+		if (verbose || !pass) printf("  lit %u/4096, %u colour changes along rows, corners 0x%08x 0x%08x 0x%08x 0x%08x\n", lit, steps,
 		    target.cpu[0], target.cpu[63], target.cpu[63 * 64], target.cpu[npx - 1]);
 	} else {
 		uint32_t nused = 0;
 		for (uint32_t t = 0; t < 16u; t++) nused += (used >> t) & 1u;
 		pass = lit == npx && intex == lit && nused >= 4u;
-		printf("  lit %u/4096, %u are texels, %u/16 texels used\n", lit, intex, nused);
+		if (verbose || !pass) printf("  lit %u/4096, %u are texels, %u/16 texels used\n", lit, intex, nused);
 	}
-	for (uint32_t cy = 0; cy < 8u; cy++) {
+	for (uint32_t cy = 0; verbose && cy < 8u; cy++) {
 		char line[17];
 		for (uint32_t cx = 0; cx < 16u; cx++) {
 			uint32_t v = target.cpu[(cy * 8u + 4u) * 64u + cx * 4u + 2u];
@@ -161,8 +178,11 @@ static int run(uint32_t c)
 		line[16] = 0;
 		printf("  |%s|\n", line);
 	}
-	printf("  %s\n", pass ? "PASS - drawn by the GPU from user space" : "FAIL - see the lines above");
-	return pass ? 0 : 1;
+	if (verbose || !pass) printf("  %s\n", pass ? "PASS - drawn by the GPU from user space" : "FAIL - see the lines above");
+	result = pass ? 0 : 1;
+out:
+	release(&vs); release(&fs); release(&table); release(&target); release(&stream); release(&tex);
+	return result;
 }
 
 int main(int argc, char **argv)
@@ -178,19 +198,36 @@ int main(int argc, char **argv)
 		printf("IOServiceOpen failed: 0x%x\n", kr);
 		return 2;
 	}
-	uint64_t info[5] = { 0, 0, 0, 0, 0 };
-	kr = call(0, 0, 0, info, 5);
-	printf("SweetGPU: Info 0x%x: ready %llu chip 0x%08llx window 0x%08llx free %llu KiB fence %llu\n", kr,
+	uint64_t info[6] = { 0, 0, 0, 0, 0, 0 };
+	kr = call(0, 0, 0, info, 6);
+	printf("SweetGPU: Info 0x%x: ready %llu chip 0x%08llx window 0x%08llx (%llu KiB) free %llu KiB fence %llu\n", kr,
 	    (unsigned long long)info[0], (unsigned long long)info[1], (unsigned long long)info[2],
-	    (unsigned long long)info[3] / 1024u, (unsigned long long)info[4]);
+	    (unsigned long long)info[5] / 1024u, (unsigned long long)info[3] / 1024u, (unsigned long long)info[4]);
 	if (kr != 0 || info[0] != 1) {
 		return 2;
 	}
 	int failed = 0, ran = 0;
-	for (uint32_t c = 0; c < G12_NCASES; c++) {
-		if (argc > 1 && (uint32_t)(argv[1][0] - '0') != c) continue;
-		failed += run(c);
-		ran++;
+	if (argc > 1 && argv[1][0] == 'l') {             /* loop N */
+		uint32_t rounds = 0;
+		for (const char *p = argc > 2 ? argv[2] : "10"; *p >= '0' && *p <= '9'; p++) rounds = rounds * 10u + (uint32_t)(*p - '0');
+		verbose = 0;
+		for (uint32_t r = 0; r < rounds; r++) {
+			int f = 0;
+			for (uint32_t c = 0; c < G12_NCASES; c++) {
+				f += run(c);
+				ran++;
+			}
+			failed += f;
+			call(0, 0, 0, info, 6);
+			printf("round %u/%u: %s, window free %llu KiB, fence %llu\n", r + 1, rounds, f ? "FAIL" : "pass",
+			    (unsigned long long)info[3] / 1024u, (unsigned long long)info[4]);
+		}
+	} else {
+		for (uint32_t c = 0; c < G12_NCASES; c++) {
+			if (argc > 1 && (uint32_t)(argv[1][0] - '0') != c) continue;
+			failed += run(c);
+			ran++;
+		}
 	}
 	printf("%s: %d of %d draws from user space passed\n", failed ? "FAIL" : "ALL PASS", ran - failed, ran);
 	IOServiceClose(conn);

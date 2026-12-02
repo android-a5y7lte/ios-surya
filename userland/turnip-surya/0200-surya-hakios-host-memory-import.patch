@@ -1,0 +1,27 @@
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -453,9 +453,21 @@
+       static lookup_fn lookup = NULL;
+       if (!lookup)
+          lookup = (lookup_fn)dlsym(RTLD_DEFAULT, "hakios_lookup_import_surface");
+       uint32_t sid = lookup ? lookup((void *)(uintptr_t)req->address) : 0;
+-      if (!sid)
+-         return kIOReturnUnsupported;
++      if (!sid) {
++         /* ios-surya 0172: plain host pages (VK_EXT_external_memory_host, metal2vulkan's no-copy buffers):
++          * hakios's user-memory call (0x7b) wires them and maps them for the GPU. */
++         struct { uint64_t address, size; uint32_t handle, flags; } um = { req->address, req->bytes, 0, 0 };
++         kern_return_t ukr = hk_ioctl(0x7b, &um, sizeof(um));
++         if (ukr != KERN_SUCCESS || !um.handle)
++            return ukr != KERN_SUCCESS ? ukr : kIOReturnNoMemory;
++         if (um.handle < 8192) {
++            dw_bo_size_cache[um.handle] = req->bytes;
++            dw_bo_iova_cache[um.handle] = 0;
++         }
++         rep->handle = um.handle;
++         return KERN_SUCCESS;
++      }
+       struct hk_surface hs;
+       memset(&hs, 0, sizeof(hs));
+       hs.surface = sid;

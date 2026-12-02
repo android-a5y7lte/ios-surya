@@ -1,0 +1,225 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -80,6 +80,7 @@ extern "C" void pmap_set_cache_attributes(ppnum_t pn, unsigned int attr);
+ /* osfmk/arm/memory_types.h: VM_MEM_NOT_CACHEABLE|VM_MEM_COHERENT. Not included
+  * directly because that header is not reachable from iokit. */
+ #define SURYA_VM_WIMG_WCOMB 0x6u
++#define SURYA_VM_WIMG_DEFAULT 0x2u   /* VM_WIMG_DEFAULT = VM_MEM_COHERENT: normal cached memory */
+ 
+ class SweetGPU : public IOService {
+ 	OSDeclareDefaultStructors(SweetGPU);
+@@ -3946,9 +3947,11 @@ sweet_gpu_g7_zap_and_submit(vm_offset_t core)
+ #define SGU_MAX_BUFFERS   4096u                    /* 0171: Turnip makes many */
+ 
+ struct sgu_buffer {
+-	IOBufferMemoryDescriptor *md;
++	IOMemoryDescriptor *md;                  /* an IOBufferMemoryDescriptor, or (user) the caller's own pages, prepared */
+ 	const void *owner;
+ 	uint32_t first_unit, units;
++	uint32_t offset;                         /* user: where the caller's address starts in the first unit */
++	bool user;                               /* 0172: imported (0x7b); keep the owner's cache attributes */
+ };
+ 
+ static IOLock *sgu_lock;
+@@ -4049,6 +4052,9 @@ sgu_wait_seq(uint32_t seq, uint64_t timeout_ms, uint32_t *fence_out)
+ 		}
+ 	}
+ 	*fence_out = v;
++	if (timeout_ms == 0) {
++		return kIOReturnTimeout;                 /* a poll (Turnip asks with no time): not news */
++	}
+ 	printf("SWEET GPU: user wait for %u timed out: fence %u rptr %u wptr %u rbbm_status 0x%08x\n", seq, v,
+ 	    cp_rd(sweet_gpu_core, A6XX_CP_RB_RPTR), cp_wptr, cp_rd(sweet_gpu_core, 0x0210u));
+ 	return kIOReturnTimeout;
+@@ -4128,9 +4134,95 @@ sgu_free_locked(uint32_t h)
+ 	to_memory(sgu_l3_kva + (vm_offset_t)b->first_unit * 32u, (vm_size_t)b->units * 32u);
+ 	sgu_tlb_invalidate();
+ 	sgu_mark(b->first_unit, b->units, false);
++	if (b->user) {
++		b->md->complete();
++	} else {
++		/*
++		 * 0172: the pages go back to the VM; leave them write-combined and the next owner (an app's heap, say) gets
++		 * uncached memory, where its exclusive loads/stores (atomics) need not work. Back to the default.
++		 */
++		for (uint32_t u = 0; u < b->units; u++) {
++			IOByteCount seglen = 0;
++			addr64_t pa = b->md->getPhysicalSegment((IOByteCount)u * SGU_UNIT, &seglen, kIOMemoryMapperNone);
++			if (pa != 0) {
++				pmap_set_cache_attributes((ppnum_t)(pa >> PAGE_SHIFT), SURYA_VM_WIMG_DEFAULT);
++			}
++		}
++	}
+ 	b->md->release();
+ 	b->md = NULL;
+ 	b->owner = NULL;
++	b->offset = 0;
++	b->user = false;
++}
++
++/*
++ * 0172: kHakiosUserMemory (0x7b): `size` bytes of the caller's own memory from `address` (both 4 KiB aligned) as a
++ * buffer. The pages (whole 16 KiB ones around the range) are wired for the buffer's life and entered into the
++ * window; their cache attributes stay the owner's, so the caller cleans its caches around GPU use (the bridge does).
++ */
++static IOReturn
++sgu_user_import(const void *owner, task_t task, uint64_t address, uint64_t size, uint32_t *slot_out)
++{
++	if (task == NULL || size == 0 || (address & 0xfffu) != 0 || (size & 0xfffu) != 0 ||
++	    size > (uint64_t)SGU_UNITS * SGU_UNIT || address + size < address) {
++		return kIOReturnBadArgument;
++	}
++	const uint64_t start = address & ~(uint64_t)(SGU_UNIT - 1u);
++	const uint64_t end = (address + size + SGU_UNIT - 1u) & ~(uint64_t)(SGU_UNIT - 1u);
++	const uint32_t units = (uint32_t)((end - start) / SGU_UNIT);
++	IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange((mach_vm_address_t)start, (mach_vm_size_t)(end - start),
++	    kIODirectionInOut, task);
++	if (md == NULL) {
++		return kIOReturnNoMemory;
++	}
++	if (md->prepare() != kIOReturnSuccess) {
++		md->release();
++		return kIOReturnVMError;
++	}
++	IOLockLock(sgu_lock);
++	uint32_t h = SGU_MAX_BUFFERS;
++	for (uint32_t i = 0; i < SGU_MAX_BUFFERS; i++) {
++		if (sgu_buf[i].md == NULL) {
++			h = i;
++			break;
++		}
++	}
++	uint32_t first = SGU_UNITS;
++	for (uint32_t u = 0; h < SGU_MAX_BUFFERS && u + units <= SGU_UNITS; u++) {
++		uint32_t k = 0;
++		while (k < units && !sgu_unit_used(u + k)) {
++			k++;
++		}
++		if (k == units) {
++			first = u;
++			break;
++		}
++		u += k;
++	}
++	if (h == SGU_MAX_BUFFERS || first == SGU_UNITS) {
++		IOLockUnlock(sgu_lock);
++		md->complete();
++		md->release();
++		return kIOReturnNoSpace;
++	}
++	uint64_t *l3 = (uint64_t *)sgu_l3_kva;
++	for (uint32_t p = 0; p < units * 4u; p++) {
++		IOByteCount seglen = 0;
++		addr64_t pa = md->getPhysicalSegment((IOByteCount)p * 0x1000u, &seglen, kIOMemoryMapperNone);
++		l3[first * 4u + p] = pa != 0 ? ((uint64_t)pa | PTE_CP | PTE_PAGE) : 0;
++	}
++	to_memory(sgu_l3_kva + (vm_offset_t)first * 32u, (vm_size_t)units * 32u);
++	sgu_mark(first, units, true);
++	sgu_buf[h].md = md;
++	sgu_buf[h].owner = owner;
++	sgu_buf[h].first_unit = first;
++	sgu_buf[h].units = units;
++	sgu_buf[h].offset = (uint32_t)(address - start);
++	sgu_buf[h].user = true;
++	IOLockUnlock(sgu_lock);
++	*slot_out = h;
++	return kIOReturnSuccess;
+ }
+ 
+ static IOReturn
+@@ -4205,7 +4297,7 @@ IOReturn
+ SweetGPUUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
+ {
+ 	IOLockLock(sgu_lock);
+-	IOBufferMemoryDescriptor *b = (type < SGU_MAX_BUFFERS && sgu_buf[type].owner == this) ? sgu_buf[type].md : NULL;
++	IOMemoryDescriptor *b = (type < SGU_MAX_BUFFERS && sgu_buf[type].owner == this) ? sgu_buf[type].md : NULL;
+ 	if (b != NULL) {
+ 		b->retain();
+ 	}
+@@ -4318,6 +4410,7 @@ struct sgu_msm_gem_submit {
+ 	uint32_t nr_in_syncobjs, nr_out_syncobjs, syncobj_stride, pad;
+ };
+ struct sgu_msm_wait_fence { uint32_t fence, flags; struct sgu_msm_timespec timeout; uint32_t queueid; };
++struct sgu_hk_user_memory { uint64_t address, size; uint32_t handle, flags; };   /* hakios kHakiosUserMemory 0x7b */
+ struct sgu_msm_gem_madvise { uint32_t handle, madv, retained; };
+ struct sgu_msm_submitqueue { uint32_t flags, prio, id; };
+ struct sgu_drm_gem_close { uint32_t handle, pad; };
+@@ -4475,8 +4568,8 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 			goto unlock;
+ 		}
+ 		uint32_t h = sgu_hk_slot(bos[cmds[i].submit_idx].handle);
+-		uint64_t end = (uint64_t)cmds[i].submit_offset + cmds[i].size;
+-		if (end > sgu_buf[h].units * SGU_UNIT) {
++		uint64_t end = (uint64_t)sgu_buf[h].offset + cmds[i].submit_offset + cmds[i].size;
++		if (end > (uint64_t)sgu_buf[h].units * SGU_UNIT) {
+ 			ret = kIOReturnBadArgument;
+ 			goto unlock;
+ 		}
+@@ -4485,7 +4578,8 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	for (uint32_t i = 0; i < req->nr_cmds; i++) {
+ 		uint32_t h = sgu_hk_slot(bos[cmds[i].submit_idx].handle);
+-		uint64_t va = (uint64_t)SGU_VA_BASE + (uint64_t)sgu_buf[h].first_unit * SGU_UNIT + cmds[i].submit_offset;
++		uint64_t va = (uint64_t)SGU_VA_BASE + (uint64_t)sgu_buf[h].first_unit * SGU_UNIT + sgu_buf[h].offset +
++		    cmds[i].submit_offset;
+ 		uint32_t dw = cmds[i].size / 4u;
+ 		cp_emit(pm4_pkt7(0x3fu, 3));              /* CP_INDIRECT_BUFFER */
+ 		cp_emit((uint32_t)va);
+@@ -4550,7 +4644,7 @@ SweetGPUHakiosGPU::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMem
+ {
+ 	IOLockLock(sgu_lock);
+ 	const uint32_t slot = sgu_hk_slot(type);      /* the map type is the (1-based) handle */
+-	IOBufferMemoryDescriptor *b = (slot < SGU_MAX_BUFFERS && sgu_buf[slot].owner == this) ? sgu_buf[slot].md : NULL;
++	IOMemoryDescriptor *b = (slot < SGU_MAX_BUFFERS && sgu_buf[slot].owner == this) ? sgu_buf[slot].md : NULL;
+ 	if (b != NULL) {
+ 		b->retain();
+ 	}
+@@ -4570,9 +4664,6 @@ SweetGPUHakiosGPU::externalMethod(uint32_t selector, IOExternalMethodArguments *
+ 	if (!sweet_gpu_ready || sgu_l3_kva == 0) {
+ 		return kIOReturnNotReady;
+ 	}
+-	if (args->structureInput == NULL || args->structureInputSize > 256u) {
+-		return kIOReturnBadArgument;
+-	}
+ 	/* one buffer serves input + output; hakios does it that way (IOConnectCallStructMethod) */
+ 	union {
+ 		struct sgu_msm_param param;
+@@ -4584,7 +4675,12 @@ SweetGPUHakiosGPU::externalMethod(uint32_t selector, IOExternalMethodArguments *
+ 		struct sgu_msm_gem_madvise md;
+ 		struct sgu_msm_submitqueue q;
+ 		struct sgu_drm_gem_close cl;
++		struct sgu_hk_user_memory um;
+ 	} r;
++	/* 0172: never more than the union (0170 allowed 256 bytes into ~72 on the stack) */
++	if (args->structureInput == NULL || args->structureInputSize > sizeof(r)) {
++		return kIOReturnBadArgument;
++	}
+ 	bzero(&r, sizeof(r));
+ 	memcpy(&r, args->structureInput, args->structureInputSize);
+ 	IOReturn ret = kIOReturnSuccess;
+@@ -4609,7 +4705,7 @@ SweetGPUHakiosGPU::externalMethod(uint32_t selector, IOExternalMethodArguments *
+ 		}
+ 		switch (r.gi.info) {
+ 		case SGU_MSM_INFO_GET_IOVA:
+-			r.gi.value = (uint64_t)SGU_VA_BASE + (uint64_t)sgu_buf[slot].first_unit * SGU_UNIT;
++			r.gi.value = (uint64_t)SGU_VA_BASE + (uint64_t)sgu_buf[slot].first_unit * SGU_UNIT + sgu_buf[slot].offset;
+ 			break;
+ 		case SGU_MSM_INFO_GET_OFFSET:
+ 			r.gi.value = (uint64_t)r.gi.handle << 32;  /* as hakios: nobody maps by it here */
+@@ -4660,6 +4756,15 @@ SweetGPUHakiosGPU::externalMethod(uint32_t selector, IOExternalMethodArguments *
+ 		ret = sgu_wait_seq(r.wf.fence, ms, &cur);
+ 		break;
+ 	}
++	case 0x7b: { /* hakios user memory: the caller's own pages as a buffer */
++		uint32_t slot = 0;
++		ret = sgu_user_import(this, owner_task, r.um.address, r.um.size, &slot);
++		if (ret == kIOReturnSuccess) {
++			r.um.handle = slot + 1u;
++			sgu_bo_fence[slot] = 0;
++		}
++		break;
++	}
+ 	case 0x09: { /* DRM_GEM_CLOSE */
+ 		const uint32_t slot = sgu_hk_slot(r.cl.handle);
+ 		ret = slot < SGU_MAX_BUFFERS ? sgu_free(this, slot) : kIOReturnBadArgument;

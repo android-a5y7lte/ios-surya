@@ -8,7 +8,7 @@ name: metal-surya
 on:
   push:
     branches: [surya]
-    paths: ['.github/workflows/metal-surya.yml']
+    paths: ['.github/workflows/metal-surya.yml', 'userland/turnip-surya/**']
   workflow_dispatch:
     inputs:
       runner:
@@ -61,6 +61,9 @@ jobs:
         run: |
           set -euo pipefail
           cd vayu
+          # ios-surya's Turnip patches go after ios-vayu's (build-turnip-ios.sh applies userland/turnip/patches/*)
+          cp "$GITHUB_WORKSPACE"/userland/turnip-surya/*.patch userland/turnip/patches/
+          ls userland/turnip/patches
           METAL_WORK="$RUNNER_TEMP/metal-work" sh tools/build-turnip-ios.sh ios
 
       - name: Check Mesa knows the Adreno 618 (chip 0x06010800)

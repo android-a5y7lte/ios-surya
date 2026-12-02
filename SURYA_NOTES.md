@@ -3173,3 +3173,17 @@ Same 0171 kernel; metal-surya run 46886604832 (ios-vayu cabd902 Turnip + HakiosG
 Note: the first try "hung" only because SSH/usbnet was not up yet after the reboot; run tests in the
 background to a file (`(./vktest ... > out.txt 2>&1 &); sleep 20; cat out.txt`).
 Next: m2vtest (metal2vulkan), then HakiosMetal.bundle as the system Metal device.
+
+## 0172 + Turnip 0200 - host memory import, page attributes back on free, input bound
+
+- m2vtest on 0171 (run 46886604832): self-tests as ios-vayu's (compute 0/1000, render 0/64), then stage 6505
+  import stopped: "no-copy buffer: Unsupported HostMemory". In hakios mode vayu's KMD imports only IOSurfaces.
+- 0172: HakiosGPU 0x7b (hakios kHakiosUserMemory {address, size, handle, flags}): the caller's pages (4 KiB
+  aligned; whole 16 KiB pages wired) mapped into the window; cache mode stays the owner's (the caller cleans
+  around GPU use, as the bridge's sys_dcache_flush does); GET_IOVA/submit add the in-page offset.
+- 0172: freed kernel buffers get VM_WIMG_DEFAULT back (they were returned to the VM write-combined: the next
+  owner of the page got uncached memory, where atomics need not work).
+- 0172: msm struct input bounded by the request union (0170 allowed 256 bytes into ~72 on the stack).
+- 0172: zero-timeout waits (Turnip's polls) no longer log "timed out" (the 0171 m2vtest lines were polls).
+- userland/turnip-surya/0200: Turnip's BoImport falls back to 0x7b when the pointer is not an IOSurface;
+  metal-surya.yml copies userland/turnip-surya/*.patch after ios-vayu's patches.

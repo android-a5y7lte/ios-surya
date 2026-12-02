@@ -1,0 +1,40 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -4202,7 +4202,25 @@ sgu_user_import(const void *owner, task_t task, uint64_t address, uint64_t size,
+ 	 * refuses such a mapping. Then the pages are taken from the caller's page tables as they are: the surface keeps
+ 	 * them wired while it lives, and the caller (metal2vulkan) keeps the surface while the buffer lives.
+ 	 */
+-	const IOReturn prep = md->prepare();
++	IOReturn prep = md->prepare();
++	/*
++	 * 0177: backboardd hands over memory it may only read (copy-on-write, never touched: prepare 0x2, protection
++	 * failure, and nothing in the page tables yet). Wire it for reading only - that also faults the pages in - and
++	 * give the GPU those pages read-only, so it never writes into memory the caller could not.
++	 */
++	bool readonly = false;
++	if (prep != kIOReturnSuccess) {
++		IOMemoryDescriptor *ro = IOMemoryDescriptor::withAddressRange((mach_vm_address_t)start,
++		    (mach_vm_size_t)(end - start), kIODirectionOut, task);
++		if (ro != NULL && ro->prepare() == kIOReturnSuccess) {
++			md->release();
++			md = ro;
++			prep = kIOReturnSuccess;
++			readonly = true;
++		} else if (ro != NULL) {
++			ro->release();
++		}
++	}
+ 	const bool wired = prep == kIOReturnSuccess;
+ 	struct pmap *pmap = wired ? NULL : get_task_pmap(task);
+ 	if (!wired) {
+@@ -4256,7 +4274,8 @@ sgu_user_import(const void *owner, task_t task, uint64_t address, uint64_t size,
+ 			const ppnum_t pn = pmap_find_phys(pmap, (addr64_t)va);
+ 			pa = pn != 0 ? (((addr64_t)pn << PAGE_SHIFT) | (va & PAGE_MASK)) : 0;
+ 		}
+-		l3[first * 4u + p] = pa != 0 ? ((uint64_t)pa | PTE_CP | PTE_PAGE) : 0;
++		/* AP[2] (bit 7) over PTE_CP's AP[1]: read-only at both levels, as the SQE's comment above describes */
++		l3[first * 4u + p] = pa != 0 ? ((uint64_t)pa | PTE_CP | PTE_PAGE | (readonly ? (1ull << 7) : 0)) : 0;
+ 	}
+ 	to_memory(sgu_l3_kva + (vm_offset_t)first * 32u, (vm_size_t)units * 32u);
+ 	sgu_mark(first, units, true);

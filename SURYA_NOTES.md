@@ -3271,3 +3271,14 @@ Kernel run 46951639695 (0156-0176), sweetmtl=1, metal-surya 46943615300. cgtest:
 surftest 6/6 PASS, vktest ALL PASS. Photo: evidence/2026-12-02-cgtest-0176-6272-matches-vayu.jpg.
 So the a618 now has: Vulkan 1.3 (Turnip), Metal.framework (HakiosMetal: blit, compute, IOSurface textures,
 CoreGraphics-through-QuartzCore at vayu's level). Next: backboardd/SpringBoard on Metal (the UI compositor).
+
+### ***** 2026-12-02 21:59: backboardd ON METAL - "device Turnip Adreno (TM) 618 in 73 ms" *****
+0176 boot; /var/local/mtl2-clients "mtltest surftest cgtest backboardd"; kill -9 of backboardd (no killall/awk
+on the phone: kill the PID from ps). New backboardd (526) opened Turnip, rendered (render targets 776x24
+format 115, work commits draws=3 passes=1). Some no-copy imports refused; kernel: "user memory 0x109a34000 +
+0x8000 refused: prepare 0x2, page ... not mapped" (32 KiB ranges): protection failure = memory the caller may
+only read, not faulted in yet.
+
+## 0177 - import read-only memory read-only
+- 0x7b: when prepare() for read+write fails, a kIODirectionOut descriptor (device reads) is prepared instead
+  (faults the pages in); its PTEs get AP[2] (bit 7): the GPU can only read them.

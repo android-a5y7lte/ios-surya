@@ -3187,3 +3187,10 @@ Next: m2vtest (metal2vulkan), then HakiosMetal.bundle as the system Metal device
 - 0172: zero-timeout waits (Turnip's polls) no longer log "timed out" (the 0171 m2vtest lines were polls).
 - userland/turnip-surya/0200: Turnip's BoImport falls back to 0x7b when the pointer is not an IOSurface;
   metal-surya.yml copies userland/turnip-surya/*.patch after ios-vayu's patches.
+
+### ***** 2026-12-02 19:1x: 0172 + Turnip 0200 PASSED - metal2vulkan m2vtest = ios-vayu's result *****
+Kernel run 46926560332, metal-surya run 46926560898. msm loop 10: 30/30; vktest ALL PASS.
+m2vtest: result 0, compute bad 0/1000, render bad 0/64, import bad 0/4096 (0x7b host import works);
+QuartzCore default.metallib (1014944 bytes): 141 functions, kernels 3 ok 4 failed, vertex/fragment pairs
+13 ok 8 failed (2.0 s) - identical to ios-vayu's run (the failures are bridge gaps: tile kernels, probe
+descriptor inputs). Next: HakiosMetal.bundle as Metal.framework's device; mtltest/surftest/cgtest.

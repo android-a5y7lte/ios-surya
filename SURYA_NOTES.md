@@ -3394,3 +3394,13 @@ booted fine on 10-23. And sweetfb_hz=60 (CPU copy to the panel); the panel is 12
   per-core DCVS_PERF_STATE_DESIRED 0x920+4n; sweetcpufreq=1 log, 2 A76 top, 3 all top; real clocks measured from
   the cycle counters 0x9c0 ("SWEET CPUFREQ: ... measured N MHz").
 ## 0187 - perf threads on the A76s first (ios-vayu 0156 scheduler hunk, mask 0xc0); sweetplace=0 turns it off.
+
+## 0188 - safe B: BW_VOTE_TBL grown from 1 to 12 levels, same vote at every level
+
+Workflow A-I (SURYA_NOTES - new section): the DCVS fault is because KGSL on surya votes DDR via the AP-side
+msm_bus_scale (which writes RPMh TCS) BEFORE every DCVS, at pwrlevel 7's bus_freq=4 (~451 MHz DDR). We don't.
+Without raw BCM TCS data values per bus level (step A needs a LineageOS dump), this safe step B just extends
+the table to 12 levels with 0184's level-0 data repeated. Proves the firmware accepts the bigger table.
+If GPU still boots -> 0189 fills one real level's vote values and DCVS uses bw=1 instead of 0xff.
+If GPU faults -> table size was not the issue, go to step E (AP-side RPMh TCS write) directly.
+Boot-arg: sweetbwlevels=N (default 12, 1 = 0184 behaviour).

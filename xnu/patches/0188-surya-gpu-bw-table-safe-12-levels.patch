@@ -1,0 +1,58 @@
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -2624,22 +2624,41 @@ sweet_gpu_g4d_hfi(int stage) /* 0=G4d-c, 1=+G4d-d, 2=+G4d-e */
+ 					 * [6..11] cnoc addrs [12..23] cnoc data[2][6] [24..31] ddr addrs [32..] ddr data[16][8].
+ 					 */
+ 					{
++						/*
++						 * 0188 ("safe B"): same per-level BCM commands as 0184 but 12 bus levels
++						 * (sdmmagpie-gpu.dtsi: qcom,msm-bus,num-cases = <12>). Every level repeats
++						 * 0184's level-0 data (DDR 0x40000000, CNOC 0x40000000/0x60000001), so the
++						 * firmware sees no new vote but has to accept the bigger table size. If the
++						 * GPU still boots, the firmware is OK with 12 levels and 0189 can fill real
++						 * BCM vote data for one real level and ask for it via DCVS bw=1. If it still
++						 * faults, size is not the issue and we go to the AP-side RPMh TCS write (E).
++						 */
+ 						const uint32_t sh0 = cmddb_bcm_addr("SH0"), mc0 = cmddb_bcm_addr("MC0");
+ 						const uint32_t acv = cmddb_bcm_addr("ACV"), cn0 = cmddb_bcm_addr("CN0");
+-						if (sh0 && mc0 && acv && cn0) {
+-							m[2] = 1u;
+-							m[3] = 3u;
+-							m[4] = 1u;
+-							m[5] = 1u;
+-							m[6] = cn0;
+-							m[12] = 0x40000000u;
+-							m[18] = 0x60000001u;
+-							m[24] = mc0;
+-							m[25] = sh0;
+-							m[26] = acv;
+-							m[32] = m[33] = m[34] = 0x40000000u;
++						uint32_t levels = 12u;
++						(void)PE_parse_boot_argn("sweetbwlevels", &levels, sizeof(levels));
++						if (sh0 && mc0 && acv && cn0 && levels >= 1u && levels <= 16u) {
++							m[1] = levels;         /* bw_level_num */
++							m[2] = 1u;             /* cnoc_cmds_num */
++							m[3] = 3u;             /* ddr_cmds_num */
++							m[4] = 1u;             /* cnoc_wait_bitmask */
++							m[5] = 1u;             /* ddr_wait_bitmask */
++							m[6] = cn0;            /* cnoc_addr[0] */
++							m[24] = mc0;           /* ddr_addr[0] */
++							m[25] = sh0;           /* ddr_addr[1] */
++							m[26] = acv;           /* ddr_addr[2] */
++							m[12] = 0x40000000u;   /* cnoc level 0 */
++							m[18] = 0x60000001u;   /* cnoc level 1 */
++							for (uint32_t L = 0; L < levels; L++) {
++								m[32u + 8u * L + 0u] = 0x40000000u;   /* MC0 */
++								m[32u + 8u * L + 1u] = 0x40000000u;   /* SH0 */
++								m[32u + 8u * L + 2u] = 0x40000000u;   /* ACV */
++							}
++							printf("SWEET GPU: G5-c BW table: %u levels (safe), SH0=0x%05x MC0=0x%05x ACV=0x%05x CN0=0x%05x\n",
++							    levels, sh0, mc0, acv, cn0);
+ 						} else {
+-							printf("SWEET GPU: G5-c BW table: a bus resource is missing from cmd-db - sent without commands\n");
++							m[1] = 1u;
++							printf("SWEET GPU: G5-c BW table: resource missing or sweetbwlevels=%u out of range - sent empty\n", levels);
+ 						}
+ 					}
+ 					if (sweet_hfi_cmd(g, hfi_u, q0_data, q1_data, stage_label,

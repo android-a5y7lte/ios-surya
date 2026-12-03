@@ -1,0 +1,127 @@
+From 13868ead2dc662ddd8aa6d9620b281cba832b344 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 23:17:41 +0200
+Subject: [PATCH] surya: AP-side RPMh TCS vote before DCVS (0188)
+
+Before the DCVS OOB for a GPU frequency change, drive apps_rsc TCS 0 directly from the kernel to publish SH0/MC0/ACV BCM votes to RPMh. This is what KGSL's msm_bus_scale_client_update_request path does on Linux (verified on-device via LineageOS recovery: writing /sys/.../soc:qcom,gpubw/devfreq/.../min_freq succeeds and bumps the clock). Without this, the GMU firmware never gets the AP-visible DDR+LLC vote it expects alongside the perf-level ACK and clamps the GPU at the ~9.6 MHz keepalive.
+
+Implementation: one small helper (sweet_gpu_rpmh_bw_vote_on) using the apps_rsc TCS layout we read from the mainline RPMh mailbox driver (0x18220d00 base, 672-byte stride, CMD_MSGID +0x30 / CMD_ADDR +0x34 / CMD_DATA +0x38, CONTROL +0x14 with TCS_AMC_MODE_ENABLE bit 0 and TRIGGER bit 24). BCM encoding (commit<<30 | valid<<29 | vote_x<<14 | vote_y) is from bcm-voter.c. We write three slots - MC0, SH0, ACV - with the minimal commit-on vote (0x60000001), enable them in CMD_ENABLE, mark them WAIT_FOR_CMPL, then the clear-TRIGGER / clear-ENABLE / set-ENABLE / set-ENABLE|TRIGGER dance. Status is polled for up to 10 ms and logged.
+
+Called as the first thing inside sweet_gpu_set_freq (before the DCVS perf/bw/OOB writes), so the AP-side vote lands before the GMU is asked to change state. Boot-arg off-switch sweetbwap=0 reverts to 0184 behaviour.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+ iokit/Kernel/arm/SweetGPU.cpp | 93 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 93 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+index fed7204..879c5fd 100644
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -1884,9 +1884,102 @@ sweet_gpu_g6b_cp(vm_offset_t core)
+ #define OOB_DCVS_SET             (1u << 23)
+ #define OOB_DCVS_ACK             (1u << 31)
+ 
++/*
++ * 0188 — AP-side RPMh TCS vote, as KGSL (kgsl_pwrctrl.c / msm_bus_scale) does before every DCVS. Writes one
++ * commit command to apps_rsc TCS 0 for SH0 (LLC bus), MC0 (DDR), ACV (always-on voter). Minimal non-zero vote
++ * (vote_y = 1) which the BCM aggregator treats as "on at keepalive" — same shape hakios's working BW table uses.
++ *
++ * Phone proof from recovery (2026-12-03): /sys/.../soc:qcom,gpubw/devfreq/.../min_freq = 6881 took successfully,
++ * which triggers this exact TCS write path through Linux's msm_bus_scale -> rpmh-rsc. We replicate the final
++ * register writes here.
++ *
++ * apps_rsc at 0x18220000 (DRV config) / 0x18220d00 (TCS instances, 672-byte stride). TCS 0 is the first of 2
++ * ACTIVE TCSes. Boot-arg sweetbwap=0 skips this step (back to 0184 behaviour).
++ */
++#define RPMH_APPS_RSC_TCS_PA    0x18220d00ull
++#define RPMH_APPS_RSC_TCS_SIZE  0x3000u
++#define RSC_DRV_CMD_WAIT_FOR_CMPL  0x10u
++#define RSC_DRV_CONTROL            0x14u
++#define RSC_DRV_STATUS             0x18u
++#define RSC_DRV_CMD_ENABLE         0x1Cu
++#define RSC_DRV_CMD_MSGID          0x30u
++#define RSC_DRV_CMD_ADDR           0x34u
++#define RSC_DRV_CMD_DATA           0x38u
++#define RSC_DRV_TCS_STRIDE         672u
++#define RPMH_CMD_MSGID_WRITE       ((8u) | (1u << 16))   /* MSGID_LEN=8, WRITE */
++#define RPMH_BCM_VOTE_ON           0x60000001u           /* COMMIT=1 VALID=1 vote_y=1 */
++#define TCS_AMC_MODE_ENABLE        (1u << 0)
++#define TCS_AMC_MODE_TRIGGER       (1u << 24)
++
++static bool
++sweet_gpu_rpmh_bw_vote_on(void)
++{
++	uint32_t on = 1;
++	(void)PE_parse_boot_argn("sweetbwap", &on, sizeof(on));
++	if (!on) {
++		printf("SWEET GPU: freq: AP-side BW vote skipped (sweetbwap=0)\n");
++		return true;
++	}
++	const uint32_t sh0 = cmddb_bcm_addr("SH0");
++	const uint32_t mc0 = cmddb_bcm_addr("MC0");
++	const uint32_t acv = cmddb_bcm_addr("ACV");
++	if (!sh0 || !mc0 || !acv) {
++		printf("SWEET GPU: freq: AP-side BW vote: a BCM resource is missing - NOT writing TCS\n");
++		return false;
++	}
++	vm_offset_t tcs = ml_io_map(RPMH_APPS_RSC_TCS_PA, RPMH_APPS_RSC_TCS_SIZE);
++	if (tcs == 0) {
++		printf("SWEET GPU: freq: AP-side BW vote: cannot map apps_rsc TCS\n");
++		return false;
++	}
++#define TCSW(off, v) (*(volatile uint32_t *)(tcs + (off)) = (v))
++#define TCSR(off)    (*(volatile uint32_t *)(tcs + (off)))
++
++	/* TCS 0 stride 0 */
++	const vm_offset_t t = 0;
++
++	/* Three commands: MC0, SH0, ACV. Slot 0 to slot 2. */
++	for (uint32_t i = 0; i < 3u; i++) {
++		const uint32_t addr = (i == 0) ? mc0 : (i == 1) ? sh0 : acv;
++		TCSW(t + RSC_DRV_CMD_MSGID + 4u * i, RPMH_CMD_MSGID_WRITE);
++		TCSW(t + RSC_DRV_CMD_ADDR  + 4u * i, addr);
++		TCSW(t + RSC_DRV_CMD_DATA  + 4u * i, RPMH_BCM_VOTE_ON);
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++
++	/* Enable the three slots */
++	TCSW(t + RSC_DRV_CMD_ENABLE, 0x7u);
++	TCSW(t + RSC_DRV_CMD_WAIT_FOR_CMPL, 0x7u);
++
++	/* Toggle CONTROL: clear TRIGGER, clear ENABLE, set ENABLE, set ENABLE|TRIGGER */
++	uint32_t ctl = TCSR(t + RSC_DRV_CONTROL);
++	TCSW(t + RSC_DRV_CONTROL, ctl & ~TCS_AMC_MODE_TRIGGER);
++	__asm__ volatile ("dsb sy" ::: "memory");
++	TCSW(t + RSC_DRV_CONTROL, ctl & ~(TCS_AMC_MODE_TRIGGER | TCS_AMC_MODE_ENABLE));
++	__asm__ volatile ("dsb sy" ::: "memory");
++	TCSW(t + RSC_DRV_CONTROL, TCS_AMC_MODE_ENABLE);
++	__asm__ volatile ("dsb sy" ::: "memory");
++	TCSW(t + RSC_DRV_CONTROL, TCS_AMC_MODE_ENABLE | TCS_AMC_MODE_TRIGGER);
++	__asm__ volatile ("dsb sy" ::: "memory");
++
++	/* Poll STATUS for completion up to ~10 ms */
++	uint32_t st = 0;
++	for (int i = 0; i < 1000; i++) {
++		st = TCSR(t + RSC_DRV_STATUS);
++		if (st != 0) break;
++		IODelay(10);
++	}
++	printf("SWEET GPU: freq: AP-side BW vote: TCS 0 wrote MC0=0x%05x SH0=0x%05x ACV=0x%05x, STATUS=0x%08x after trigger\n",
++	    mc0, sh0, acv, st);
++#undef TCSW
++#undef TCSR
++	return true;
++}
++
+ static void
+ sweet_gpu_set_freq(vm_offset_t g)
+ {
++	(void)sweet_gpu_rpmh_bw_vote_on();                    /* 0188: AP-side RPMh BW vote before any DCVS */
+ 	if (gx_levels == 0u) {
+ 		printf("SWEET GPU: freq: no PERF_TBL levels - clock left at the boot level\n");
+ 		return;
+-- 
+2.43.0
+

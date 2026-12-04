@@ -1,54 +1,91 @@
-From 13868ead2dc662ddd8aa6d9620b281cba832b344 Mon Sep 17 00:00:00 2001
+From 380b5029b5e6ce7cf9d5cf9589d68f67d52b3952 Mon Sep 17 00:00:00 2001
 From: "Claude Opus 4.7" <noreply@anthropic.com>
-Date: Thu, 3 Dec 2026 23:17:41 +0200
-Subject: [PATCH] surya: AP-side RPMh TCS vote before DCVS (0188)
+Date: Fri, 4 Dec 2026 13:41:48 +0200
+Subject: [PATCH] surya: AP-side RPMh TCS vote before DCVS, corrected from
+ redwood reference (0188)
 
-Before the DCVS OOB for a GPU frequency change, drive apps_rsc TCS 0 directly from the kernel to publish SH0/MC0/ACV BCM votes to RPMh. This is what KGSL's msm_bus_scale_client_update_request path does on Linux (verified on-device via LineageOS recovery: writing /sys/.../soc:qcom,gpubw/devfreq/.../min_freq succeeds and bumps the clock). Without this, the GMU firmware never gets the AP-visible DDR+LLC vote it expects alongside the perf-level ACK and clamps the GPU at the ~9.6 MHz keepalive.
+Supersedes yesterday's 0188 attempt. That version was a no-op: it wrote TCS_AMC_MODE_ENABLE as BIT(0) instead of BIT(16), so the TCS was never actually triggered and no vote was published. Found by comparing against superboyyy/hakios-arm64e-dada's redwood_cpufreq.c ddr_rpmh_write() (Xiaomi 15, SM8750 - same apps_rsc architecture as surya SM7150, a verified-on-device reference reporting 14.8 GB/s with the vote vs 12.4 GB/s without).
 
-Implementation: one small helper (sweet_gpu_rpmh_bw_vote_on) using the apps_rsc TCS layout we read from the mainline RPMh mailbox driver (0x18220d00 base, 672-byte stride, CMD_MSGID +0x30 / CMD_ADDR +0x34 / CMD_DATA +0x38, CONTROL +0x14 with TCS_AMC_MODE_ENABLE bit 0 and TRIGGER bit 24). BCM encoding (commit<<30 | valid<<29 | vote_x<<14 | vote_y) is from bcm-voter.c. We write three slots - MC0, SH0, ACV - with the minimal commit-on vote (0x60000001), enable them in CMD_ENABLE, mark them WAIT_FOR_CMPL, then the clear-TRIGGER / clear-ENABLE / set-ENABLE / set-ENABLE|TRIGGER dance. Status is polled for up to 10 ms and logged.
+The sequence now matches the reference exactly:
+ - Wait for TCS 0 to go idle (STATUS at +0x18 non-zero), up to 200 ms.
+ - Save IRQ_ENABLE at +0x00.
+ - Clear CONTROL TRIGGER (bit 24), then clear ENABLE (bit 16).
+ - Clear any stale TCS-0 IRQ: write 1 to IRQ_CLEAR at +0x08.
+ - Write three slot commands (MC0, SH0, ACV) at +0x30 / +0x34 / +0x38 (stride 20).
+   MSGID = 0x10108 (8-byte WRITE, RESPONSE bit set).
+ - Set CMD_WAIT and CMD_ENABLE masks to 0x7.
+ - Enable TCS-0 IRQ in IRQ_ENABLE.
+ - Write CONTROL = ENABLE (BIT(16)), then CONTROL = ENABLE | TRIGGER (BIT(16)|BIT(24)).
+ - Poll IRQ_STATUS at +0x04 for TCS 0 bit (bit 0), up to 200 ms.
+ - Teardown: drop CONTROL, clear ENABLE/WAIT masks, clear IRQ, restore IRQ_ENABLE.
 
-Called as the first thing inside sweet_gpu_set_freq (before the DCVS perf/bw/OOB writes), so the AP-side vote lands before the GMU is asked to change state. Boot-arg off-switch sweetbwap=0 reverts to 0184 behaviour.
+Votes:
+ - MC0 and SH0: BCM_VOTE(sweetbwvote, sweetbwvote), default 0x3fff (peak). KGSL
+   on surya asks for the top of its bus table before DCVS; we ask for the same.
+ - ACV: BCM_VOTE(0, BCM_ACV_APPS=8) - the APPS keepalive bit.
+
+Boot-args:
+ - sweetbwap=0 reverts to 0184 behaviour (no AP-side vote).
+ - sweetbwvote=N overrides the MC0/SH0 BCM units (default 0x3fff, max 0x3fff).
 
 Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
 ---
- iokit/Kernel/arm/SweetGPU.cpp | 93 +++++++++++++++++++++++++++++++++++
- 1 file changed, 93 insertions(+)
+ iokit/Kernel/arm/SweetGPU.cpp | 144 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 144 insertions(+)
 
 diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
-index fed7204..879c5fd 100644
+index fed7204..90195b4 100644
 --- a/iokit/Kernel/arm/SweetGPU.cpp
 +++ b/iokit/Kernel/arm/SweetGPU.cpp
-@@ -1884,9 +1884,102 @@ sweet_gpu_g6b_cp(vm_offset_t core)
+@@ -1884,9 +1884,153 @@ sweet_gpu_g6b_cp(vm_offset_t core)
  #define OOB_DCVS_SET             (1u << 23)
  #define OOB_DCVS_ACK             (1u << 31)
  
 +/*
-+ * 0188 — AP-side RPMh TCS vote, as KGSL (kgsl_pwrctrl.c / msm_bus_scale) does before every DCVS. Writes one
-+ * commit command to apps_rsc TCS 0 for SH0 (LLC bus), MC0 (DDR), ACV (always-on voter). Minimal non-zero vote
-+ * (vote_y = 1) which the BCM aggregator treats as "on at keepalive" — same shape hakios's working BW table uses.
++ * 0188 — AP-side RPMh TCS vote, modeled on superboyyy/hakios-arm64e-dada's redwood_cpufreq.c
++ * ddr_rpmh_write() (verified on-device: 14.8 GB/s with the vote vs 12.4 without on SM8750).
++ * Same apps_rsc + DRV 2 TCS 0 architecture; they are the authoritative reference for the exact
++ * register-bit layout.
 + *
-+ * Phone proof from recovery (2026-12-03): /sys/.../soc:qcom,gpubw/devfreq/.../min_freq = 6881 took successfully,
-+ * which triggers this exact TCS write path through Linux's msm_bus_scale -> rpmh-rsc. We replicate the final
-+ * register writes here.
++ * Writes three BCM commands through TCS 0 slot set:
++ *   - MC0 (memory controller)      vote = (vote, vote), peak
++ *   - SH0 (shared hub / sys cache) vote = (vote, vote), peak
++ *   - ACV (always-on voter)        vote = (0, 8)  (APPS keepalive bit)
 + *
-+ * apps_rsc at 0x18220000 (DRV config) / 0x18220d00 (TCS instances, 672-byte stride). TCS 0 is the first of 2
-+ * ACTIVE TCSes. Boot-arg sweetbwap=0 skips this step (back to 0184 behaviour).
++ * Boot-arg off-switch sweetbwap=0 reverts to 0184.
++ * Boot-arg sweetbwvote=N sets the MC0/SH0 BCM units (default 0x3fff = peak).
++ *
++ * Linux reference: drivers/soc/qcom/rpmh-rsc.c, drivers/interconnect/qcom/bcm-voter.c
++ * (TCS_AMC_MODE_ENABLE = BIT(16), not BIT(0); fixing yesterday's misread of the Oryon mailbox code).
 + */
-+#define RPMH_APPS_RSC_TCS_PA    0x18220d00ull
-+#define RPMH_APPS_RSC_TCS_SIZE  0x3000u
-+#define RSC_DRV_CMD_WAIT_FOR_CMPL  0x10u
-+#define RSC_DRV_CONTROL            0x14u
-+#define RSC_DRV_STATUS             0x18u
-+#define RSC_DRV_CMD_ENABLE         0x1Cu
-+#define RSC_DRV_CMD_MSGID          0x30u
-+#define RSC_DRV_CMD_ADDR           0x34u
-+#define RSC_DRV_CMD_DATA           0x38u
-+#define RSC_DRV_TCS_STRIDE         672u
-+#define RPMH_CMD_MSGID_WRITE       ((8u) | (1u << 16))   /* MSGID_LEN=8, WRITE */
-+#define RPMH_BCM_VOTE_ON           0x60000001u           /* COMMIT=1 VALID=1 vote_y=1 */
-+#define TCS_AMC_MODE_ENABLE        (1u << 0)
-+#define TCS_AMC_MODE_TRIGGER       (1u << 24)
++#define RPMH_RSC_PHYS           0x18220000ull
++#define RPMH_RSC_SIZE           0x10000u
++#define RSC_TCS_BASE            0xd00u
++#define RSC_TCS_STRIDE          0x2a0u            /* per-TCS stride */
++#define RSC_TCS(n,reg)          (RSC_TCS_BASE + RSC_TCS_STRIDE * (n) + (reg))
++#define RSC_TCS0(reg)           RSC_TCS(0, reg)
++/* per-TCS registers */
++#define RSC_TCS_IRQ_ENABLE_OFF  0x00u             /* bit n enables IRQ for TCS n */
++#define RSC_TCS_IRQ_STATUS_OFF  0x04u             /* bit n == TCS n completed */
++#define RSC_TCS_IRQ_CLEAR_OFF   0x08u             /* write bit n to clear TCS n IRQ */
++#define RSC_TCS_CMD_WAIT        0x10u
++#define RSC_TCS_CONTROL         0x14u             /* ENABLE=bit16, TRIGGER=bit24 */
++#define RSC_TCS_STATUS          0x18u             /* non-zero when idle */
++#define RSC_TCS_CMD_ENABLE      0x1cu
++#define RSC_TCS_CMD(c,r)        (0x30u + 20u * (c) + (r))   /* r in {0,4,8}: msgid/addr/data */
++
++#define TCS_AMC_MODE_ENABLE     (1u << 16)
++#define TCS_AMC_MODE_TRIGGER    (1u << 24)
++#define RPMH_MSGID_WRITE        0x10108u          /* MSGID 8-byte WRITE, RESPONSE requested */
++
++/* BCM encoding, from Linux drivers/interconnect/qcom/bcm-voter.c */
++#define BCM_COMMIT              (1u << 30)
++#define BCM_VALID               (1u << 29)
++#define BCM_VOTE(x,y)           (BCM_COMMIT | BCM_VALID | \
++                                 ((uint32_t)(x) & 0x3fffu) << 14 | \
++                                 ((uint32_t)(y) & 0x3fffu))
++#define BCM_ACV_APPS            8u                /* APPS keepalive bit on ACV, per redwood_cpufreq.c */
 +
 +static bool
 +sweet_gpu_rpmh_bw_vote_on(void)
@@ -59,60 +96,93 @@ index fed7204..879c5fd 100644
 +		printf("SWEET GPU: freq: AP-side BW vote skipped (sweetbwap=0)\n");
 +		return true;
 +	}
++	uint32_t vote = 0x3fffu;
++	(void)PE_parse_boot_argn("sweetbwvote", &vote, sizeof(vote));
++	if (vote == 0 || vote > 0x3fffu) {
++		vote = 0x3fffu;
++	}
 +	const uint32_t sh0 = cmddb_bcm_addr("SH0");
 +	const uint32_t mc0 = cmddb_bcm_addr("MC0");
 +	const uint32_t acv = cmddb_bcm_addr("ACV");
 +	if (!sh0 || !mc0 || !acv) {
-+		printf("SWEET GPU: freq: AP-side BW vote: a BCM resource is missing - NOT writing TCS\n");
++		printf("SWEET GPU: freq: AP-side BW vote: a BCM resource is missing (MC0=0x%x SH0=0x%x ACV=0x%x)\n",
++		    mc0, sh0, acv);
 +		return false;
 +	}
-+	vm_offset_t tcs = ml_io_map(RPMH_APPS_RSC_TCS_PA, RPMH_APPS_RSC_TCS_SIZE);
-+	if (tcs == 0) {
-+		printf("SWEET GPU: freq: AP-side BW vote: cannot map apps_rsc TCS\n");
++	vm_offset_t rsc = ml_io_map(RPMH_RSC_PHYS, RPMH_RSC_SIZE);
++	if (rsc == 0) {
++		printf("SWEET GPU: freq: AP-side BW vote: cannot map apps_rsc\n");
 +		return false;
 +	}
-+#define TCSW(off, v) (*(volatile uint32_t *)(tcs + (off)) = (v))
-+#define TCSR(off)    (*(volatile uint32_t *)(tcs + (off)))
++#define RD(off)     (*(volatile uint32_t *)(rsc + (off)))
++#define WR(off, v)  (*(volatile uint32_t *)(rsc + (off)) = (v))
 +
-+	/* TCS 0 stride 0 */
-+	const vm_offset_t t = 0;
++	const uint32_t addr[3] = { mc0, sh0, acv };
++	const uint32_t data[3] = {
++		BCM_VOTE(vote, vote),
++		BCM_VOTE(vote, vote),
++		BCM_VOTE(0, BCM_ACV_APPS),
++	};
++	const uint32_t enable_mask = (1u << 3) - 1u;   /* three commands */
 +
-+	/* Three commands: MC0, SH0, ACV. Slot 0 to slot 2. */
++	/* Wait for TCS 0 to be idle (STATUS non-zero), up to 200 ms. */
++	for (int i = 0; RD(RSC_TCS0(RSC_TCS_STATUS)) == 0; i++) {
++		if (i > 2000) {
++			printf("SWEET GPU: freq: AP-side BW vote: TCS 0 stayed busy, giving up\n");
++			return false;
++		}
++		IODelay(100);
++	}
++
++	/* Save IRQ_ENABLE and prepare TCS for a non-interrupted active-mode command. */
++	const uint32_t irq_enable_saved = RD(RSC_TCS0(RSC_TCS_IRQ_ENABLE_OFF));
++	uint32_t ctl = RD(RSC_TCS0(RSC_TCS_CONTROL));
++	WR(RSC_TCS0(RSC_TCS_CONTROL), ctl & ~TCS_AMC_MODE_TRIGGER);
++	WR(RSC_TCS0(RSC_TCS_CONTROL), ctl & ~(TCS_AMC_MODE_TRIGGER | TCS_AMC_MODE_ENABLE));
++	WR(RSC_TCS0(RSC_TCS_IRQ_CLEAR_OFF), 1u);           /* clear any stale IRQ from TCS 0 */
++	__asm__ volatile ("dsb sy" ::: "memory");
++
++	/* Three slot commands */
 +	for (uint32_t i = 0; i < 3u; i++) {
-+		const uint32_t addr = (i == 0) ? mc0 : (i == 1) ? sh0 : acv;
-+		TCSW(t + RSC_DRV_CMD_MSGID + 4u * i, RPMH_CMD_MSGID_WRITE);
-+		TCSW(t + RSC_DRV_CMD_ADDR  + 4u * i, addr);
-+		TCSW(t + RSC_DRV_CMD_DATA  + 4u * i, RPMH_BCM_VOTE_ON);
++		WR(RSC_TCS0(RSC_TCS_CMD(i, 0u)), RPMH_MSGID_WRITE);
++		WR(RSC_TCS0(RSC_TCS_CMD(i, 4u)), addr[i]);
++		WR(RSC_TCS0(RSC_TCS_CMD(i, 8u)), data[i]);
 +	}
++	WR(RSC_TCS0(RSC_TCS_CMD_WAIT), enable_mask);       /* wait for every command */
++	WR(RSC_TCS0(RSC_TCS_CMD_ENABLE), enable_mask);     /* and arm them */
++	WR(RSC_TCS0(RSC_TCS_IRQ_ENABLE_OFF), irq_enable_saved | 1u);  /* TCS 0 IRQ on */
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +
-+	/* Enable the three slots */
-+	TCSW(t + RSC_DRV_CMD_ENABLE, 0x7u);
-+	TCSW(t + RSC_DRV_CMD_WAIT_FOR_CMPL, 0x7u);
-+
-+	/* Toggle CONTROL: clear TRIGGER, clear ENABLE, set ENABLE, set ENABLE|TRIGGER */
-+	uint32_t ctl = TCSR(t + RSC_DRV_CONTROL);
-+	TCSW(t + RSC_DRV_CONTROL, ctl & ~TCS_AMC_MODE_TRIGGER);
++	/* Enable, then enable+trigger */
++	WR(RSC_TCS0(RSC_TCS_CONTROL), TCS_AMC_MODE_ENABLE);
 +	__asm__ volatile ("dsb sy" ::: "memory");
-+	TCSW(t + RSC_DRV_CONTROL, ctl & ~(TCS_AMC_MODE_TRIGGER | TCS_AMC_MODE_ENABLE));
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+	TCSW(t + RSC_DRV_CONTROL, TCS_AMC_MODE_ENABLE);
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+	TCSW(t + RSC_DRV_CONTROL, TCS_AMC_MODE_ENABLE | TCS_AMC_MODE_TRIGGER);
++	WR(RSC_TCS0(RSC_TCS_CONTROL), TCS_AMC_MODE_ENABLE | TCS_AMC_MODE_TRIGGER);
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +
-+	/* Poll STATUS for completion up to ~10 ms */
-+	uint32_t st = 0;
-+	for (int i = 0; i < 1000; i++) {
-+		st = TCSR(t + RSC_DRV_STATUS);
-+		if (st != 0) break;
-+		IODelay(10);
++	/* Poll TCS 0 IRQ-STATUS bit 0 for up to 200 ms */
++	bool done = false;
++	for (int i = 0; i < 2000; i++) {
++		if (RD(RSC_TCS0(RSC_TCS_IRQ_STATUS_OFF)) & 1u) {
++			done = true;
++			break;
++		}
++		IODelay(100);
 +	}
-+	printf("SWEET GPU: freq: AP-side BW vote: TCS 0 wrote MC0=0x%05x SH0=0x%05x ACV=0x%05x, STATUS=0x%08x after trigger\n",
-+	    mc0, sh0, acv, st);
-+#undef TCSW
-+#undef TCSR
-+	return true;
++
++	/* Teardown: drop ENABLE/TRIGGER, clear enables and wait mask, clear IRQ, restore IRQ_ENABLE. */
++	ctl = RD(RSC_TCS0(RSC_TCS_CONTROL));
++	WR(RSC_TCS0(RSC_TCS_CONTROL), ctl & ~(TCS_AMC_MODE_TRIGGER | TCS_AMC_MODE_ENABLE));
++	WR(RSC_TCS0(RSC_TCS_CMD_ENABLE), 0u);
++	WR(RSC_TCS0(RSC_TCS_CMD_WAIT), 0u);
++	WR(RSC_TCS0(RSC_TCS_IRQ_CLEAR_OFF), 1u);
++	WR(RSC_TCS0(RSC_TCS_IRQ_ENABLE_OFF), irq_enable_saved);
++	__asm__ volatile ("dsb sy" ::: "memory");
++
++	printf("SWEET GPU: freq: AP-side BW vote: TCS 0 wrote MC0=0x%05x SH0=0x%05x ACV=0x%05x vote=0x%04x -> %s\n",
++	    mc0, sh0, acv, vote, done ? "ack" : "NO ACK");
++#undef RD
++#undef WR
++	return done;
 +}
 +
  static void

@@ -273,6 +273,46 @@ extern "C" __attribute__((visibility("default"), used))
 uint32_t hakios_lookup_import_surface(void *base) {
  return (base && base == gHakiosImportBase) ? gHakiosImportSid : 0;
 }
+// IOSurfaces an in-flight command buffer renders into (render-pass attachments, NBCommandBuffer.surfaces). Turnip adds these to
+// every submission's buffer list (hakios_copy_written_surfaces), so the kernel's per-submit cache maintenance and fence cover a
+// surface that an earlier, still-running submission is drawing even if this one does not name it.
+static std::mutex gHakiosWrittenLock;
+static std::unordered_map<uint32_t,uint32_t> gHakiosWrittenSids;
+static void hakiosNoteWrittenSids(const std::vector<uint32_t> &sids,bool add) {
+ if(sids.empty())return;
+ std::lock_guard<std::mutex> lock(gHakiosWrittenLock);
+ for(uint32_t sid:sids) {
+  if(!sid)continue;
+  if(add){gHakiosWrittenSids[sid]++;}
+  else {
+   auto it=gHakiosWrittenSids.find(sid);
+   if(it!=gHakiosWrittenSids.end()){if(--it->second==0)gHakiosWrittenSids.erase(it);}
+  }
+ }
+}
+extern "C" __attribute__((visibility("default"), used))
+uint32_t hakios_copy_written_surfaces(uint32_t *out,uint32_t cap) {
+ if(!out || !cap)return 0;
+ std::lock_guard<std::mutex> lock(gHakiosWrittenLock);
+ uint32_t n=0;
+ for(const auto &kv:gHakiosWrittenSids) {
+  if(n>=cap)break;
+  if(kv.first && kv.second)out[n++]=kv.first;
+ }
+ return n;
+}
+// At most this many GPU-work command buffers in flight in backboardd (the compositor); other processes unlimited.
+// SWEET_MTL2_MAX_INFLIGHT overrides (0 = unlimited).
+static dispatch_semaphore_t inFlightSemaphore() {
+ static dispatch_semaphore_t sem;
+ static dispatch_once_t once;
+ dispatch_once(&once,^{
+  int limit=(strcmp(getprogname(),"backboardd")==0)?2:0;
+  if(const char *e=getenv("SWEET_MTL2_MAX_INFLIGHT"))limit=atoi(e);
+  if(limit>0)sem=dispatch_semaphore_create(limit);
+ });
+ return sem;
+}
 
 static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
  struct Key {uint64_t identity,address,bytes;};
@@ -681,6 +721,8 @@ static void notified(void *context,uint64_t value) {
  EncodedWork encodedWork;   // the command buffer's single encoder thread, not global counter deltas
  uint64_t createdUs;
  bool drawsToSurface;      // 0243: a render pass of this buffer writes an IOSurface (a CAMetalLayer drawable, say)
+ std::vector<uint32_t> trackedWrittenSids;   // its _surfaces' ids, counted in gHakiosWrittenSids from commit to finish
+ bool holdsInFlightSlot;
 }
 @property(nonatomic) NmbCommandBuffer *handle;
 @property(nonatomic,strong) NBQueue *queue;
@@ -1419,6 +1461,8 @@ static void scheduled(void *context);
 // After completion (or a refusal): invalidate the CPU's view of imported surfaces, then completed handlers, once.
 - (void)finish {
  flushSurfaces(_surfaces);
+ if(!trackedWrittenSids.empty()){hakiosNoteWrittenSids(trackedWrittenSids,false);trackedWrittenSids.clear();}
+ if(holdsInFlightSlot){holdsInFlightSlot=false;if(dispatch_semaphore_t sem=inFlightSemaphore())dispatch_semaphore_signal(sem);}
  NSArray<id<MTLDrawable>> *drawables;
  @synchronized(self){drawables=[_presentDrawables copy];[_presentDrawables removeAllObjects];}
  const MTLCommandBufferStatus status=self.status;
@@ -1560,6 +1604,16 @@ static void scheduled(void *context);
   [gInFlight addObject:self];
  }
  if(!self.encodeFailure) {
+  if(dispatch_semaphore_t sem=inFlightSemaphore()) {
+   if(dispatch_semaphore_wait(sem,dispatch_time(DISPATCH_TIME_NOW,2LL*NSEC_PER_SEC))==0)holdsInFlightSlot=true;
+  }
+  trackedWrittenSids.clear();
+  for(NBTexture *texture in _surfaces) {
+   if(!texture.surface)continue;
+   const uint32_t sid=IOSurfaceGetID(texture.surface);
+   if(sid && std::find(trackedWrittenSids.begin(),trackedWrittenSids.end(),sid)==trackedWrittenSids.end())trackedWrittenSids.push_back(sid);
+  }
+  hakiosNoteWrittenSids(trackedWrittenSids,true);
   flushSurfaces(_surfaces);
   // Completion owns this reference; the runtime orders the non-owning scheduled callback before it.
   void *context=(__bridge_retained void *)self;

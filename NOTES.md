@@ -7967,3 +7967,17 @@ What it took today (in order): 0058 HID services (Apple IOHIDFamily-1915 user cl
   and length of the packed buffer (0x23fea9b80: u32 count, items u32 len + data padded to 4), with_acm flag.
 - passcode19 (SOURCE, NOT BUILT): pc_verify_packed takes the by-address form via sweet_pc_verify_packed_user()
   (copyin, item 0, ACM-context resolution, check). Staged as outputs/pc19-*.
+
+## Handoff 2026-12-06: fence-sync ported onto cabd902 (branch cabd902-fence-sync, SOURCE ONLY, NOT BUILT)
+- Why: cabd902 is live and has the composition glitches (dock black blobs, Settings fragments). a9a21fa's fence-sync
+  work was the intended fix but it rides on eefa39a/d7eb688 (IMPORT_HOST 0x7d, which the phone's kernel refused with
+  0xe00002c7 and then DeviceLost). This branch ports only the independent part onto cabd902; no 0x7d use.
+- Frontend (NativeBridgeMetalFrontend.mm): gHakiosWrittenSids table + hakios_copy_written_surfaces(); NBCommandBuffer
+  tracks its render-target IOSurface ids from commit to finish(); backboardd in-flight cap of 2 (SWEET_MTL2_MAX_INFLIGHT,
+  0 = unlimited; 2 s wait, then proceeds without a slot).
+- Turnip (0102): handle->IOSurface-id table filled on the HK_HAKIOS_SURFACE import, cleared on BoFree; each submit
+  appends the still-in-flight written surfaces' BOs (up to 16). Regenerated against Mesa 85fda3b3 + UniXNU 8 patches + 0100/0101.
+- NOT ported: a9a21fa's SWEET_MTL2_FLUSH 2->1 (cabd902 has no such setting); its `< 8192` -> `<= 8192` bounds change
+  (arrays are [8192], so 8192 would be out of bounds).
+- Unverified guesses: that missing cache/fence coverage of in-flight written surfaces causes the glitches; kernel side
+  (hakios.gpu.cpp submit() cache maintenance for named BOs) is assumed to act on BOs listed in the submit. Needs a Mac build + on-phone check.

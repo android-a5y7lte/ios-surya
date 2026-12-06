@@ -1,0 +1,77 @@
+From 6ebe1bc6f94257a3631c84cadda919d23faf65b8 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 15:09:15 +0200
+Subject: [PATCH] surya: GPU clock floor re-asserted by a background thread
+ (0193)
+
+0192 (submit-path only) made the UI better but the glitches persist with sweetgpufloor=7 - the log confirmed real 800 MHz when busy (cycles/us 799999) interspersed with 45 MHz windows. iOS backboardd only composes on dirty damage, so between frames there are 100+ ms gaps with zero submits, and our submit-path bump cannot fire. In those gaps the GMU idle-collapses the clock below our DCVS vote and the next frame starts cold -> intermittent black-rectangle / missing-dock-texture composite tears.
+
+Pattern cloned from ios-redfin xnu/src/bsd/dev/sweet_gpu.c dcvs_thread: a background kernel thread that sleeps SWEET_FLOOR_TICK_MS (20 ms) and calls sweet_gpu_floor_bump() regardless of submits. Started once at first successful DCVS; exits when sweet_gpu_floor_enabled flips false (not expected today). Submit-path bump is kept as a fast-path.
+
+Thread externs (kernel_thread_start, thread_deallocate) declared locally with extern "C" since SweetGPU.cpp is C++; same approach ios-redfin uses in its .c file.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+ iokit/Kernel/arm/SweetGPU.cpp | 38 +++++++++++++++++++++++++++++++++--
+ 1 file changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+index 7a3aa94..69ed277 100644
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -2056,6 +2056,28 @@ static uint32_t sweet_gpu_floor_level;      /* resolved floor index */
+ static bool sweet_gpu_floor_enabled;
+ static uint64_t sweet_gpu_floor_last_abs;   /* mach_absolute_time at last re-assert */
+ 
++/* 0193: background thread re-asserts floor every SWEET_FLOOR_TICK_MS even when
++ * there are no submits. iOS backboardd only composes on dirty damage, so between
++ * frames the GMU idle-collapses the GPU clock below our DCVS vote; the next frame
++ * then starts cold -> intermittent composite tears (see evidence/ 0191 and 0192).
++ * Pattern cloned from ios-redfin xnu/src/bsd/dev/sweet_gpu.c dcvs_thread. */
++extern "C" kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
++extern "C" void thread_deallocate(thread_t);
++
++#define SWEET_FLOOR_TICK_MS       20u              /* bump every 20 ms */
++
++static bool sweet_gpu_floor_thread_up;
++
++static void
++sweet_gpu_floor_thread(void *arg __unused, wait_result_t wr __unused)
++{
++	while (sweet_gpu_floor_enabled) {
++		sweet_gpu_floor_bump();
++		IOSleep(SWEET_FLOOR_TICK_MS);
++	}
++	/* once the floor is disabled at runtime (not expected today) the thread exits */
++}
++
+ static void
+ sweet_gpu_floor_bump(void)
+ {
+@@ -2145,8 +2167,20 @@ sweet_gpu_set_freq(vm_offset_t g)
+ 			sweet_gpu_floor_level = floor;
+ 			sweet_gpu_floor_last_abs = mach_absolute_time();
+ 			sweet_gpu_floor_enabled = true;
+-			printf("SWEET GPU: floor: on at level %u (%u MHz), re-asserted every %llu us from the submit path\n",
+-			    floor, gx_khz[floor] / 1000u, SWEET_FLOOR_MIN_US);
++			if (!sweet_gpu_floor_thread_up) {
++				thread_t th;
++				if (kernel_thread_start(sweet_gpu_floor_thread, NULL, &th) == KERN_SUCCESS) {
++					thread_deallocate(th);
++					sweet_gpu_floor_thread_up = true;
++					printf("SWEET GPU: floor: on at level %u (%u MHz), background thread every %u ms + submit-path bump every %llu us\n",
++					    floor, gx_khz[floor] / 1000u, SWEET_FLOOR_TICK_MS, SWEET_FLOOR_MIN_US);
++				} else {
++					printf("SWEET GPU: floor: on at level %u (%u MHz), submit-path only (thread start failed)\n",
++					    floor, gx_khz[floor] / 1000u);
++				}
++			} else {
++				printf("SWEET GPU: floor: re-armed at level %u (%u MHz)\n", floor, gx_khz[floor] / 1000u);
++			}
+ 		}
+ 	}
+ }
+-- 
+2.43.0
+

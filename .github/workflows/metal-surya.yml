@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           cd vayu
           # ios-surya's Turnip patches go after ios-vayu's (build-turnip-ios.sh applies userland/turnip/patches/*)
-          cp "$GITHUB_WORKSPACE"/userland/turnip-surya/*.patch userland/turnip/patches/
+          if compgen -G "$GITHUB_WORKSPACE/userland/turnip-surya/*.patch" > /dev/null; then cp "$GITHUB_WORKSPACE"/userland/turnip-surya/*.patch userland/turnip/patches/; else echo "no turnip-surya patches to apply"; fi
           ls userland/turnip/patches
           METAL_WORK="$RUNNER_TEMP/metal-work" sh tools/build-turnip-ios.sh ios
 

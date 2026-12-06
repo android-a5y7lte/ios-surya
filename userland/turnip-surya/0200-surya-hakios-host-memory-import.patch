@@ -1,0 +1,27 @@
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -453,9 +453,23 @@
+       static lookup_fn lookup = NULL;
+       if (!lookup)
+          lookup = (lookup_fn)dlsym(RTLD_DEFAULT, "hakios_lookup_import_surface");
+       uint32_t sid = lookup ? lookup((void *)(uintptr_t)req->address) : 0;
++      {
++         /* ios-surya 0172/0174: any 4 KiB-aligned host range, an IOSurface's mapping included, through hakios's
++          * user-memory call (0x7b): the kernel wires the caller's own pages or takes an IOSurface's from the
++          * caller's page tables. The surface-ID path (0x7e) below is only the fallback. */
++         struct { uint64_t address, size; uint32_t handle, flags; } um = { req->address, req->bytes, 0, 0 };
++         if (hk_ioctl(0x7b, &um, sizeof(um)) == KERN_SUCCESS && um.handle) {
++            if (um.handle < 8192) {
++               dw_bo_size_cache[um.handle] = req->bytes;
++               dw_bo_iova_cache[um.handle] = 0;
++            }
++            rep->handle = um.handle;
++            return KERN_SUCCESS;
++         }
++      }
+       if (!sid)
+          return kIOReturnUnsupported;
+       struct hk_surface hs;
+       memset(&hs, 0, sizeof(hs));
+       hs.surface = sid;

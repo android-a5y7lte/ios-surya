@@ -1,0 +1,46 @@
+From 4efade0a3e67d5cdbc253b4b52accf6f54a34c1c Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 12:53:29 +0200
+Subject: [PATCH] surya: DCVS_BW_SETTING = 0 (ios-redfin a618 reference) (0190)
+
+0189 boot (DCVS_BW_SETTING = 0xff0ff) failed the same way as 0188 - intr_info 0x00800001, SET bit 23, no ACK bit 31, DCVS_RETURN 0x0. Found ios-redfin (DenialOfGravity, Pixel 4a sunfish, SM7150, exact same SoC as our surya) has a working a618 DCVS in xnu/src/bsd/dev/sweet_a6xx.c:1058-1066.
+
+Their sequence:
+  wr32(GMU_DCVS_ACK_OPTION, 0);
+  wr32(GMU_DCVS_PERF_SETTING, (lvl & 0xff) | (3u << 28));
+  wr32(GMU_DCVS_BW_SETTING, 0);                             <-- key difference
+  wr32(GMU_H2G_SET, 1u << (7 + 16));
+  wait_bit(GMU_G2H_INFO, 1u << (7 + 24), 1, 1000);
+  dret = rd32(GMU_DCVS_RETURN);
+
+DCVS_BW_SETTING = 0 means "don't change bandwidth". Our 0188 AP-side RPMh TCS vote has already published the DDR/LLC bandwidth votes directly; telling the GMU to simultaneously publish its own bandwidth vote via DCVS_BW_SETTING (any non-zero value, including the KGSL BW_VOTE sentinel) conflicts with the AP-side vote in RPMh and the firmware silently rejects the whole DCVS transaction.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+ iokit/Kernel/arm/SweetGPU.cpp | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+index 67d23ac..482735e 100644
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -2053,8 +2053,14 @@ sweet_gpu_set_freq(vm_offset_t g)
+ 	 * the GMU firmware clamps to the real top of the BW table (0184). Writing raw 0xff into
+ 	 * DCVS_BW_SETTING gave the GMU malformed input and it never acked (0188 boot: intr_info
+ 	 * 0x00800001 = bit 23 set, bit 31 NOT set; DCVS_RETURN 0x0). */
++	/* 0190: match ios-redfin (DenialOfGravity, SM7150 sunfish, same SoC family as surya).
++	 * Their working a618/a620 DCVS writes DCVS_BW_SETTING = 0 - NOT 0xff and NOT 0xff0ff.
++	 * Our 0188 AP-side RPMh TCS vote already publishes DDR/LLC bandwidth; asking the GMU to
++	 * also vote via DCVS_BW_SETTING conflicts with it and the firmware silently rejects the
++	 * whole DCVS. 0 tells the GMU "do not touch bandwidth, the AP has already done it".
++	 * 0189 boot with 0xff0ff: intr_info 0x00800001 (SET bit 23, no ACK bit 31). */
+ 	wr(g, GMU_DCVS_PERF_SETTING, (3u << 28) | (level & 0xffu));
+-	wr(g, GMU_DCVS_BW_SETTING, (0xffu << 12) | 0xffu);          /* 0x000ff0ff */
++	wr(g, GMU_DCVS_BW_SETTING, 0u);
+ 	wr(g, GMU_GMU2HOST_INTR_CLR, OOB_DCVS_ACK);
+ 	wr(g, GMU_HOST2GMU_INTR_SET, OOB_DCVS_SET);
+ 	uint32_t info = 0;
+-- 
+2.43.0
+

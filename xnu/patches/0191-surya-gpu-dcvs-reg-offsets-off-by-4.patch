@@ -1,0 +1,56 @@
+From f9b81c25a5dae5ef8ac37d782c530c17f81d50ae Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 13:57:49 +0200
+Subject: [PATCH] surya: correct DCVS register offsets, off by 4 words (0191)
+
+Found by comparing against ios-redfin (DenialOfGravity/ios-redfin xnu/src/bsd/dev/sweet_a6xx.h), which has a working a618 DCVS on sunfish (Pixel 4a, SM7150, same SoC as surya).
+
+Our offsets were off by 4 dwords across the DCVS block:
+  reg                prev (our) -> fix        ios-redfin equivalent
+  DCVS_ACK_OPTION    0x23f8 -> 0x23fc         0x1cbfc (A6_GPU_BASE-relative)
+  DCVS_PERF_SETTING  0x23f9 -> 0x23fd         0x1cbfd
+  DCVS_BW_SETTING    0x23fa -> 0x23fe         0x1cbfe
+  DCVS_RETURN        0x23fd -> 0x23ff         0x1cbff
+
+All our writes were landing on different GMU registers so the DCVS block kept its default zeros. The firmware reads perf index 0 = XO, which is KGSL's "do not vote" sentinel, and silently rejects the whole DCVS - exactly what we have been seeing since 0188 (SET bit 23 latched into INTR_INFO as 0x00800001, no ACK bit 31, DCVS_RETURN 0x0).
+
+The AP-side BW vote (0188) was fine on its own and the "BW_SETTING=0 vs 0xff vs 0xff0ff" iteration was irrelevant - with wrong register offsets, nothing we wrote mattered.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+ iokit/Kernel/arm/SweetGPU.cpp | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+index 482735e..d7b6cc1 100644
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -1877,10 +1877,20 @@ sweet_gpu_g6b_cp(vm_offset_t core)
+  * (0 = done). Until now nobody asked: the GPU stayed at its boot level (vktest's 1 MB copy took 36 ms).
+  * sweetgpulevel=N picks the index (default: the top), sweetgpulevel=255 skips it.
+  */
+-#define GMU_DCVS_ACK_OPTION      GMU_WORD(0x23f8u)
+-#define GMU_DCVS_PERF_SETTING    GMU_WORD(0x23f9u)
+-#define GMU_DCVS_BW_SETTING      GMU_WORD(0x23fau)
+-#define GMU_DCVS_RETURN          GMU_WORD(0x23fdu)
++/* 0191: DCVS register offsets corrected against ios-redfin sunfish (SM7150 Pixel 4a
++ * - same SoC as surya). ios-redfin absolute byte addresses (base 0x5000000, sunfish
++ * variant): DCVS_ACK_OPTION 0x5072FF0, DCVS_PERF_SETTING 0x5072FF4,
++ * DCVS_BW_SETTING 0x5072FF8, DCVS_RETURN 0x5072FFC. Relative to our GMU base
++ * 0x506a000 those are byte offsets 0x8FF0/0x8FF4/0x8FF8/0x8FFC
++ * = word offsets 0x23FC/0x23FD/0x23FE/0x23FF.
++ * Previously we had 0x23F8/0x23F9/0x23FA/0x23FD - off by 4 words. All our DCVS
++ * register writes were landing on *other* GMU registers and the firmware saw
++ * default-zero in the DCVS slots, which is the "don't vote" sentinel it rejects
++ * silently - exactly our 0188-0190 behaviour (SET bit 23 echoed, no ACK bit 31). */
++#define GMU_DCVS_ACK_OPTION      GMU_WORD(0x23fcu)
++#define GMU_DCVS_PERF_SETTING    GMU_WORD(0x23fdu)
++#define GMU_DCVS_BW_SETTING      GMU_WORD(0x23feu)
++#define GMU_DCVS_RETURN          GMU_WORD(0x23ffu)
+ #define OOB_DCVS_SET             (1u << 23)
+ #define OOB_DCVS_ACK             (1u << 31)
+ 
+-- 
+2.43.0
+

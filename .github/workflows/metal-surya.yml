@@ -16,7 +16,7 @@ on:
         default: "macos-15-intel"
       vayu_ref:
         description: ios-vayu commit to build from
-        default: "cabd902155f059c2c22358024c8a3c098b1e2560"
+        default: "a9a21fa25336eb3c3af58214fca383a70871d7c6"
       bundle:
         description: also build HakiosMetal.bundle (Rust bridge; slower)
         type: boolean
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Jagaimozito/ios-vayu
-          ref: ${{ inputs.vayu_ref || 'cabd902155f059c2c22358024c8a3c098b1e2560' }}
+          ref: ${{ inputs.vayu_ref || 'a9a21fa25336eb3c3af58214fca383a70871d7c6' }}
           path: vayu
 
       - name: Install host deps, LLVM, Rust 1.98.0, and select Xcode

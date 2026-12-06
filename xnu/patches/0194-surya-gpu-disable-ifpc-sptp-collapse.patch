@@ -1,0 +1,57 @@
+From 4dc20e0fda79c2cef9d565769866f96fe02427ac Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 16:45:22 +0200
+Subject: [PATCH] surya: disable GMU IFPC and SPTP power collapse (0194)
+
+0193 (floor + background thread @ 20 ms + submit-path bump) still measured 42-187 MHz average over 5 s windows: the floor thread's re-asserts raced the GMU firmware's IFPC collapse and kept losing. backboardd and SpringBoard watchdog samples (24 threads each) still show up.
+
+Fix: write A6XX_GMU_PWR_COL_INTER_FRAME_CTRL = 0x09C40400 at set_freq time. KGSL's adreno_a6xx_gmu.c:303 writes this exact value to configure hysteresis timers, then cumulatively OR's in IFPC_ENABLE_MASK (bit0|bit1 = 0x3) and SPTP_ENABLE_MASK (bit0|bit2 = 0x5) based on gmu->idle_level. By writing only the base value we tell the GMU "timers set, collapse disabled" and the GPU power rail stays voted. Mainline Linux msm driver uses the same base value (a6xx_gmu.c:835).
+
+Register byte offset 0x14300: ios-redfin GMU_PWRCOL_CTRL = 0x1f8c0 word with A6_GPU_BASE 0x5000000 -> 0x5072FE000 absolute, relative to our GMU base 0x506a000 = byte 0x14300 = word 0x50c0 in our GMU_WORD(x) = x*4 scheme.
+
+Boot-arg sweetgpunoifpc=0 keeps the firmware default for A/B testing.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+ iokit/Kernel/arm/SweetGPU.cpp | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+index 40d554e..f453b13 100644
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -2121,6 +2121,30 @@ sweet_gpu_set_freq(vm_offset_t g)
+ 	if (level >= gx_levels) {
+ 		level = gx_levels - 1u;
+ 	}
++	/* 0194: disable IFPC and SPTP power collapse. KGSL
++	 * (adreno_a6xx_gmu.c:303) writes PWR_COL_INTER_FRAME_CTRL = 0x9C40400 at bringup
++	 * (hysteresis timers configured, bits 0/1/2 clear = IFPC and SPTP disabled) and
++	 * then OR's in IFPC_ENABLE_MASK (bit0|bit1 = 0x3) or SPTP_ENABLE_MASK (bit0|bit2 =
++	 * 0x5) based on gmu->idle_level. We write only the base value -> the GMU never
++	 * collapses the GPU power rail during idle windows, so DCVS votes hold.
++	 *
++	 * Without this, 0193 boot showed real 800 MHz in busy frames but average over 5s
++	 * windows at 42-187 MHz: the floor-thread's re-asserts every 20 ms raced the GMU
++	 * firmware's IFPC collapse timer and kept losing.
++	 *
++	 * Register byte offset 0x14300 (ios-redfin GMU_PWRCOL_CTRL word 0x1f8c0, relative
++	 * to our GMU base 0x506a000 = word 0x50c0). Boot-arg sweetgpunoifpc=0 keeps the
++	 * firmware default. */
++	{
++		uint32_t on = 1;
++		(void)PE_parse_boot_argn("sweetgpunoifpc", &on, sizeof(on));
++		if (on) {
++			wr(g, GMU_WORD(0x50c0u), 0x09C40400u);
++			printf("SWEET GPU: freq: wrote PWR_COL_INTER_FRAME_CTRL = 0x09C40400 (IFPC + SPTP disabled)\n");
++		} else {
++			printf("SWEET GPU: freq: PWR_COL_INTER_FRAME_CTRL left at firmware default (sweetgpunoifpc=0)\n");
++		}
++	}
+ 	wr(g, GMU_DCVS_ACK_OPTION, 0u);
+ 	/* 0189: KGSL encoding. FREQ_VOTE(idx, ATLEAST=3) = (3 << 28) | (idx & 0xff).
+ 	 * BW_VOTE(idx) = ((idx & 0xfff) << 12) | (idx & 0xfff). 0xff is KGSL's "max" sentinel
+-- 
+2.43.0
+

@@ -3404,3 +3404,63 @@ the table to 12 levels with 0184's level-0 data repeated. Proves the firmware ac
 If GPU still boots -> 0189 fills one real level's vote values and DCVS uses bw=1 instead of 0xff.
 If GPU faults -> table size was not the issue, go to step E (AP-side RPMh TCS write) directly.
 Boot-arg: sweetbwlevels=N (default 12, 1 = 0184 behaviour).
+
+## 0188-0194 - DCVS brought up to 800 MHz, IFPC disabled, floor thread (the "slow + glitchy" stack)
+
+Sequence (all in iokit/Kernel/arm/SweetGPU.cpp):
+- **0188** AP-side RPMh TCS vote before DCVS. apps_rsc at 0x18220000, TCS 0 at 0xd00, three BCM commands
+  MC0/SH0/ACV written with the BCM_VOTE macro, standard clear-ENABLE / set-ENABLE+TRIGGER dance,
+  TCS_AMC_MODE_ENABLE = BIT(16) (not BIT(0) - that was the first 0188's dead no-op). Reference:
+  superboyyy/hakios-arm64e-dada redwood_cpufreq.c ddr_rpmh_write. Verified by `wrote MC0=0x50000
+  SH0=0x5003c ACV=0x5000c vote=0x3fff -> ack`.
+- **0189** DCVS_BW_SETTING encoding fix (BW_VOTE macro: 0xff -> 0xff0ff). Didn't move the needle on its own.
+- **0190** DCVS_BW_SETTING = 0, matches ios-redfin sunfish (same SoC) for a618; AP already votes BW
+  through 0188's TCS write.
+- **0191** THE bug: DCVS register offsets were off by 4 words. ACK_OPTION 0x23f8 -> **0x23fc**,
+  PERF_SETTING 0x23f9 -> **0x23fd**, BW_SETTING 0x23fa -> **0x23fe**, RETURN 0x23fd -> **0x23ff**.
+  Found by comparing to ios-redfin sunfish (A6_GPU_BASE 0x5000000, GMU_PWRCOL_CTRL 0x1f8c0). All
+  our prior DCVS writes landed on different GMU registers; the real DCVS block read defaults (=0 =
+  "do not vote" sentinel) and the firmware silently rejected every request. After 0191: DCVS OOB
+  `acknowledged, intr_info 0x80000001` (ACK bit 31 set), measured `core cycles/us 799999`.
+- **0192** Clock floor re-asserted from the submit path, every 50 ms min. Not enough on its own.
+- **0193** Background kernel thread re-asserts the floor every 20 ms. Still not enough; the measured
+  average 5 s clock stayed at 42-187 MHz because the GMU firmware's own IFPC collapse timer raced
+  our votes and kept winning during idle gaps.
+- **0194** Disable GMU IFPC + SPTP power collapse at bringup: write
+  A6XX_GMU_PWR_COL_INTER_FRAME_CTRL = 0x09C40400 (byte offset 0x14300, word 0x50c0 under our GMU
+  base 0x506a000). Matches both LineageOS KGSL (adreno_a6xx_gmu.c:303) and mainline Linux
+  (a6xx_gmu.c:835): base value with bits 0/1/2 clear = IFPC and SPTP disabled. KGSL OR's in
+  IFPC_ENABLE_MASK (0x3) or SPTP_ENABLE_MASK (0x5) based on idle_level; we skip that so the
+  GPU rail stays voted. After 0194: 5 s window sustained at 429999 (= 430 MHz = floor level 4).
+Boot-args:
+- `sweetbwap=0` disables 0188's AP-side vote.
+- `sweetgpunoifpc=0` leaves the firmware's default IFPC on.
+- `sweetgpufloor=N` floor perf-table index (default 4 = 430 MHz, 7 = 800 MHz, 0 = disabled).
+- `sweetgpulevel=N` first-boot requested level.
+
+## Userland: TU_DEBUG = noubwc,flushall kills the composite glitches
+With 0194 pinning the clock, SpringBoard / Settings / App Library still had glitches (dock icons
+rendered as blurry glow blobs with no texture; whole viewports came up as black rectangles; some
+transitions left stale tiles). These are compositor-side symptoms, not clock-side.
+
+ios-redfin's log for the same class of visuals ("CC slider striping, App Library search bar, dock
+flicker") was fixed by HM_UBWC_RT=0 - disable UBWC compression for CoreAnimation's private render
+targets. ios-vayu's HakiosMetal uses a different env plumbing: **/var/local/mtl2-tu-debug** holds a
+single line that becomes TU_DEBUG for Turnip in every process on SweetMetal2 (read in
+SweetMetal2.mm:237).
+
+The working setting for surya as of 2026-12-06:
+```
+echo -n 'noubwc,flushall' > /var/local/mtl2-tu-debug
+```
+- `noubwc` - Turnip stops making UBWC render targets (iOS compositor was reading pre-decompressed
+  linear and seeing garbage; dock backdrop blur was the UBWC flags layer rendered without the icon
+  texture layer written behind it).
+- `flushall` - flush GPU caches after every renderpass; needed on top of noubwc for the residual
+  cross-pass sync artifacts.
+
+The file persists across reboots (user partition). Verify at init:
+```
+MTL2[<pid> backboardd]: TU_DEBUG=noubwc,flushall, log /var/local/turnip-backboardd.log
+```
+Clear the pipeline cache if switching flags mid-run: `rm -rf /var/local/m2v-cache/backboardd/*`.

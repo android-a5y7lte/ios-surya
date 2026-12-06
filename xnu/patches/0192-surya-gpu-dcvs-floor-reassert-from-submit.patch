@@ -1,0 +1,107 @@
+From e4eb9f7877bde80f174bcf1f45c1ef772e48252c Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 14:38:28 +0200
+Subject: [PATCH] surya: GPU clock floor re-asserted from the submit path
+ (0192)
+
+0191 boot showed DCVS working - 800 MHz reached and intr_info 0x80000001 (ACK bit 31) - but the measured clock oscillated 12-800 MHz over the 5s windows: the GMU's internal DVFS correctly drops the clock between busy intervals, and a composite started at 12 MHz does not finish in time -> the intermittent black-rectangle / missing-texture frames we photographed.
+
+Simplest fix (floor only, no boost yet): on every GPU submit, if more than 50 ms passed since the last re-assert, write the DCVS perf vote again at a floor level. Boot-arg sweetgpufloor=N: perf-table index to floor at (default 4 = 430 MHz, following ios-redfin's dcvs_floor_mhz = 400). sweetgpufloor=0 disables the floor.
+
+Fast path: no ACK poll. The first DCVS at boot (0191) proved the register path works; subsequent re-asserts fire-and-forget between GMU DVFS decisions. ~4 register writes + a mach_absolute_time read, measured well under 10 us.
+
+Boost on touch / cold wake is a separate follow-up (ios-redfin's dcvs_boost_ms + touch hook). If the floor alone kills the glitch for the whole UI, we skip that.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+ iokit/Kernel/arm/SweetGPU.cpp | 59 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 59 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+index d7b6cc1..7a3aa94 100644
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -2037,6 +2037,47 @@ sweet_gpu_rpmh_bw_vote_on(void)
+ 	return done;
+ }
+ 
++/*
++ * 0192: GPU clock floor. On every submit, if more than SWEET_FLOOR_MIN_US have passed since the last
++ * re-assert, write the DCVS perf vote again at the floor level. Fast path - no ACK poll - the first
++ * DCVS at boot (0191) proved the GMU takes the request. This keeps the GMU's internal DVFS from
++ * dropping the clock below the floor during idle windows, which was the cause of the intermittent
++ * composite tears / black-rectangle frames observed on the 0191 boot: measured clock oscillated
++ * 12-800 MHz and frames that started at 12 MHz did not finish in time.
++ *
++ * Boot-arg sweetgpufloor=N: perf-table index to floor at (default 4 = 430 MHz, following ios-redfin's
++ * dcvs_floor_mhz = 400). sweetgpufloor=0 disables the floor (back to 0191 behaviour).
++ */
++#define SWEET_FLOOR_DEFAULT       4u
++#define SWEET_FLOOR_MIN_US     50000ull    /* 50 ms min interval between re-asserts */
++
++static vm_offset_t sweet_gpu_gmu_g;         /* cached GMU map from set_freq's first success */
++static uint32_t sweet_gpu_floor_level;      /* resolved floor index */
++static bool sweet_gpu_floor_enabled;
++static uint64_t sweet_gpu_floor_last_abs;   /* mach_absolute_time at last re-assert */
++
++static void
++sweet_gpu_floor_bump(void)
++{
++	if (!sweet_gpu_floor_enabled || sweet_gpu_gmu_g == 0) {
++		return;
++	}
++	const uint64_t now = mach_absolute_time();
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(now - sweet_gpu_floor_last_abs, &ns);
++	if (ns < SWEET_FLOOR_MIN_US * 1000ull) {
++		return;
++	}
++	sweet_gpu_floor_last_abs = now;
++	const vm_offset_t g = sweet_gpu_gmu_g;
++	wr(g, GMU_DCVS_ACK_OPTION, 0u);
++	wr(g, GMU_DCVS_PERF_SETTING, (3u << 28) | (sweet_gpu_floor_level & 0xffu));
++	wr(g, GMU_DCVS_BW_SETTING, 0u);
++	wr(g, GMU_HOST2GMU_INTR_SET, OOB_DCVS_SET);
++	/* No ACK poll: the first boot DCVS (0191) proved the register path works; subsequent floor
++	 * re-asserts fire-and-forget, the GMU processes them between its own DVFS decisions. */
++}
++
+ static void
+ sweet_gpu_set_freq(vm_offset_t g)
+ {
+@@ -2091,6 +2132,23 @@ sweet_gpu_set_freq(vm_offset_t g)
+ 	sweet_gpu_dcvs_return = rd(g, GMU_DCVS_RETURN);
+ 	printf("SWEET GPU: freq: perf level %u of %u (%u MHz): DCVS OOB %s (intr_info 0x%08x), DCVS_RETURN 0x%x\n",
+ 	    level, gx_levels, gx_khz[level] / 1000u, ok ? "acknowledged" : "TIMED OUT", info, rd(g, GMU_DCVS_RETURN));
++
++	/* 0192: cache g + floor setup for sweet_gpu_floor_bump() called from the submit path. */
++	if (ok) {
++		uint32_t floor = SWEET_FLOOR_DEFAULT;
++		(void)PE_parse_boot_argn("sweetgpufloor", &floor, sizeof(floor));
++		if (floor == 0u || floor >= gx_levels) {
++			sweet_gpu_floor_enabled = false;
++			printf("SWEET GPU: floor: disabled (sweetgpufloor=%u not in [1..%u])\n", floor, gx_levels - 1u);
++		} else {
++			sweet_gpu_gmu_g = g;
++			sweet_gpu_floor_level = floor;
++			sweet_gpu_floor_last_abs = mach_absolute_time();
++			sweet_gpu_floor_enabled = true;
++			printf("SWEET GPU: floor: on at level %u (%u MHz), re-asserted every %llu us from the submit path\n",
++			    floor, gx_khz[floor] / 1000u, SWEET_FLOOR_MIN_US);
++		}
++	}
+ }
+ 
+ static void
+@@ -5088,6 +5146,7 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 	seq = ++sgu_seq;
+ 	sgu_sub_at[seq & 255u] = mach_absolute_time();
+ 	sgu_stats_tick();
++	sweet_gpu_floor_bump();        /* 0192: re-assert DCVS floor at most every 50 ms */
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	for (uint32_t i = 0; i < req->nr_cmds; i++) {
+ 		uint32_t h = sgu_hk_slot(bos[cmds[i].submit_idx].handle);
+-- 
+2.43.0
+

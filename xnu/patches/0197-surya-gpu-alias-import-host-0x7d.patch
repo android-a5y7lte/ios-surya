@@ -1,0 +1,32 @@
+From 24f83a2e1f4d9733b0b73feb9eb6c2426188fb8e Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 21:38:02 +0200
+Subject: [PATCH] surya: alias HK_HAKIOS_IMPORT_HOST 0x7d to 0x7b (0197)
+
+ios-vayu d7eb688 (then a9a21fa) added HK_HAKIOS_IMPORT_HOST = 0x7d as their own host-memory import path for the Turnip KMD. The handler on the kernel side does the same thing our 0172 0x7b (hakios user memory) already does: wire the caller's pages in as a buffer. Different selector number, same shape.
+
+Aliasing 0x7d to the existing 0x7b handler lets the newer vayu Turnip speak to our kernel without needing a parallel userland patch (ios-surya 0200-surya-hakios-host-memory-import can be dropped - vayu now has its own fallback at that exact code spot). Our own tooling keeps calling 0x7b.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+ iokit/Kernel/arm/SweetGPU.cpp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+index 5dd0dac..8d027ff 100644
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -5434,6 +5434,9 @@ SweetGPUHakiosGPU::externalMethod(uint32_t selector, IOExternalMethodArguments *
+ 		ret = sgu_wait_seq(r.wf.fence, ms, &cur);
+ 		break;
+ 	}
++	case 0x7d: /* 0197: vayu a9a21fa / d7eb688 picked HK_HAKIOS_IMPORT_HOST = 0x7d for the same
++	           * "import caller's pages as a GPU buffer" path we had at 0x7b in 0172. Alias so the
++	           * newer Turnip KMD works against our kernel; our own tooling keeps 0x7b. */
+ 	case 0x7b: { /* hakios user memory: the caller's own pages as a buffer */
+ 		uint32_t slot = 0;
+ 		ret = sgu_user_import(this, owner_task, r.um.address, r.um.size, &slot);
+-- 
+2.43.0
+

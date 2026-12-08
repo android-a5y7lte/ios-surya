@@ -1,0 +1,132 @@
+name: tsample-surya
+
+# Profiling aid, this branch only: ios-vayu's tsample (sampling profiler) for the phone, plus a rebuild of the
+# installed bundle's source (vayu cabd902 + our Turnip patches) that keeps the symbol files, to name the samples.
+
+on:
+  push:
+    branches: [surya-tsample]
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.vayu_repo || 'Jagaimozito/ios-vayu' }}
+          ref: ${{ inputs.vayu_ref || 'cabd902155f059c2c22358024c8a3c098b1e2560' }}
+          path: vayu
+
+      - name: Install host deps, LLVM, Rust 1.98.0, and select Xcode
+        run: |
+          brew install bison flex ninja glslang llvm rustup
+          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1 || true)
+          [ -n "$XC" ] || XC=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Selected Xcode: $XC"
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          sudo xcode-select -s "$XC"
+          xcrun --sdk iphoneos --show-sdk-path
+          for b in "$(brew --prefix rustup)/bin" "$(brew --prefix bison)/bin" "$(brew --prefix flex)/bin" "$(brew --prefix llvm)/bin"; do
+            echo "$b" >> "$GITHUB_PATH"
+          done
+          export PATH="$(brew --prefix rustup)/bin:$PATH"
+          if [ "${{ inputs.bundle || github.event_name == 'push' }}" = "true" ]; then
+            rustup toolchain install 1.98.0 --profile minimal
+            rustup target add aarch64-apple-ios --toolchain 1.98.0
+          fi
+
+      - name: Build Turnip (HakiosGPU KMD)
+        run: |
+          set -euo pipefail
+          cd vayu
+          # ios-surya's Turnip patches go after ios-vayu's (build-turnip-ios.sh applies userland/turnip/patches/*)
+          if compgen -G "$GITHUB_WORKSPACE/userland/turnip-surya/*.patch" > /dev/null; then cp "$GITHUB_WORKSPACE"/userland/turnip-surya/*.patch userland/turnip/patches/; else echo "no turnip-surya patches to apply"; fi
+          ls userland/turnip/patches
+          METAL_WORK="$RUNNER_TEMP/metal-work" sh tools/build-turnip-ios.sh ios
+
+      - name: Check Mesa knows the Adreno 618 (chip 0x06010800)
+        run: |
+          D="$RUNNER_TEMP/metal-work/turnip/mesa/src/freedreno/common/freedreno_devices.py"
+          grep -n -iE "0x06010800|GPUId\(618\)|FD618" "$D" | head -5 || true
+          grep -q -iE "0x06010800|GPUId\(618\)" "$D" && echo "a618: present" || { echo "a618: NOT in this Mesa"; exit 1; }
+
+      - name: Build vktest / v2test (Vulkan smoke tests)
+        run: |
+          set -euo pipefail
+          cd vayu
+          METAL_WORK="$RUNNER_TEMP/metal-work" sh userland/turnip/build.sh
+          mkdir -p "$GITHUB_WORKSPACE/metal-out"
+          cp userland/turnip/out/vktest userland/turnip/out/v2test userland/turnip/out/libvulkan_freedreno.dylib "$GITHUB_WORKSPACE/metal-out/"
+
+      - name: Cache metal2vulkan Rust bridge
+        id: m2v-cache
+        if: inputs.bundle || github.event_name == 'push'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/metal-work/m2v-bridge/ios
+          key: m2v-bridge-ios-${{ runner.arch }}-${{ hashFiles('vayu/tools/build-m2v-bridge.sh', 'vayu/userland/metal2/bridge/**') }}
+
+      - name: Build metal2vulkan bridge (Rust)
+        if: (inputs.bundle || github.event_name == 'push') && steps.m2v-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd vayu
+          METAL_WORK="$RUNNER_TEMP/metal-work" sh tools/build-m2v-bridge.sh ios
+
+      - name: Build HakiosMetal.bundle
+        if: inputs.bundle || github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          cd vayu
+          METAL_WORK="$RUNNER_TEMP/metal-work" sh userland/metal2/build.sh
+          HB="$GITHUB_WORKSPACE/metal-out/HakiosMetal.bundle"
+          mkdir -p "$HB"
+          cp userland/metal2/out/SweetMetal2.bundle/SweetMetal2 "$HB/HakiosMetal"
+          cp userland/metal2/out/SweetMetal2.bundle/libvulkan_freedreno.dylib "$HB/libvulkan_freedreno.dylib"
+          cat > "$HB/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>CFBundleExecutable</key><string>HakiosMetal</string>
+          	<key>CFBundleIdentifier</key><string>org.iosonpixel.HakiosMetal</string>
+          	<key>CFBundleName</key><string>HakiosMetal</string>
+          	<key>CFBundlePackageType</key><string>BNDL</string>
+          	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+          	<key>CFBundleShortVersionString</key><string>0.1</string>
+          	<key>CFBundleVersion</key><string>1</string>
+          	<key>NSPrincipalClass</key><string>HakiosMetalDevice</string>
+          </dict>
+          </plist>
+          PLIST
+          codesign -f -s - "$HB/libvulkan_freedreno.dylib"
+          codesign -f -s - "$HB"
+          cp userland/metal2/out/m2vtest "$GITHUB_WORKSPACE/metal-out/m2vtest"
+
+      - name: Build tsample
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p prof
+          xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -isysroot "$SDK" -O2 -Wall \
+            -o prof/tsample vayu/userland/jb/tsample.c
+          codesign -f -s - --entitlements vayu/userland/jb/tsample.plist prof/tsample
+
+      - name: Collect symbol files
+        run: |
+          set -euo pipefail
+          cp -R vayu/userland/metal2/out/SweetMetal2.dSYM prof/
+          cp metal-out/HakiosMetal.bundle/HakiosMetal prof/HakiosMetal.stripped
+          find "$RUNNER_TEMP/metal-work" vayu/userland/turnip -name 'libvulkan_freedreno.dylib' -print | head -5
+          T=$(find "$RUNNER_TEMP/metal-work" -name 'libvulkan_freedreno.dylib' | head -1)
+          cp "$T" prof/libvulkan_freedreno.unstripped.dylib
+          ls -lhR prof
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tsample-surya
+          path: prof/
+          retention-days: 14

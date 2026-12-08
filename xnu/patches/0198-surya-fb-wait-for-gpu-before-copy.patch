@@ -1,0 +1,243 @@
+From 7293ff2b35a3a31d7d76914f60a9eda116d674ea Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 17:46:10 +0200
+Subject: [PATCH] surya: wait for the GPU before the display copies a frame
+ (0198)
+
+SwapEnd only records the frame and the vsync timer copies it to the panel
+without looking at the GPU. HakiosMetal does not wait in backboardd because it
+expects the kernel's swap to (its 0243 comment), so a frame could be copied
+while still being drawn (hard-edged flicker on scroll/type/swipe).
+
+At the swap the last submission number is noted; before the copy the timer
+waits for it (sweetfbwait=<ms>, default 50, 0 = off), skips the frame if it is
+late (shows anyway after 3 in a row), and cleans+invalidates the CPU's view of
+the surface. Coarser than hackios-xnu-kernel-vayu's per-surface gpuFence:
+surya's 0x7b imports are not tied to surfaces. Needs sweetmtlsyncsubmit=1 so
+backboardd's submission reaches the kernel before its SwapEnd.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 93 ++++++++++++++++++++++++++-
+ iokit/Kernel/arm/SweetGPU.cpp         | 35 ++++++++++
+ 2 files changed, 126 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index ddec1c4..130f0d6 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -26,7 +26,10 @@
+  * Everything else is accepted and logged once.
+  *
+  * SwapEnd copies the enabled layers' surfaces into the panel memory (no
+- * scaling, CPU copy). Vsync (notification type 5) is a 60 Hz timer that
++ * scaling, CPU copy). 0198: the copy first waits for the GPU work submitted
++ * before the SwapEnd (boot-arg sweetfbwait=<ms>, default 50, 0 = off): the
++ * userland frontend relies on the kernel's swap to do that for backboardd.
++ * Vsync (notification type 5) is a 60 Hz timer that
+  * sends (count, mach_absolute_time, 0) as 32-bit halves to clients that
+  * enabled it, through the port they registered (IOConnectSetNotificationPort).
+  *
+@@ -39,6 +42,8 @@
+ 
+ extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
+ extern "C" void sweet_backlight_display_power(int on); /* SweetBacklight.cpp (surya) */
++extern "C" uint32_t sweet_gpu_submitted_seq(void);      /* SweetGPU.cpp (0198) */
++extern "C" bool sweet_gpu_seq_wait(uint32_t seq, uint32_t timeout_ms);
+ 
+ #if defined(SWEET)
+ #include <IOKit/IOService.h>
+@@ -83,6 +88,7 @@ enum {
+ #define SWEET_FB_LOGICAL_W              1125
+ #define SWEET_FB_LOGICAL_H              2436
+ #define SWEET_FB_FORMAT_BGRA            0x42475241
++#define SWEET_FB_LATE_LIMIT             3u      /* 0198: frames not shown in a row before one is shown anyway */
+ 
+ class IOMobileFramebuffer : public IOService {
+ 	OSDeclareDefaultStructors(IOMobileFramebuffer);
+@@ -115,6 +121,9 @@ public:
+ 	bool          fConsolePaused;
+ 	uint8_t       fPending[SWEET_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
+ 	bool          fDirty;
++	uint32_t      fPendingSeq;    /* 0198: last GPU submission before that swap */
++	uint32_t      fWaitMs;        /* 0198: sweetfbwait, 0 = do not wait */
++	uint32_t      fLateStreak;
+ 	uint32_t      fFlushTicks;    /* vsync ticks between panel copies */
+ 	bool          fPowerOff;      /* RequestPowerChange(0) */
+ 	uint32_t      fFadeStep;      /* fade-out steps done while off */
+@@ -197,6 +206,12 @@ AppleCLCD::start(IOService *provider)
+ 	uint32_t hz = 10;
+ 	PE_parse_boot_argn("sweetfb_hz", &hz, sizeof(hz));
+ 	fFlushTicks = (hz == 0 || hz >= 60) ? 1 : 60 / hz;
++	fWaitMs = 50;
++	PE_parse_boot_argn("sweetfbwait", &fWaitMs, sizeof(fWaitMs));
++	if (fWaitMs > 1000) {
++		fWaitMs = 1000;
++	}
++	IOLog("SWEET FB: 0198 wait for the GPU before a copy: %u ms (0 = off)\n", fWaitMs);
+ 	fVsync->setTimeoutUS(SWEET_FB_VSYNC_US);
+ 
+ 	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
+@@ -208,6 +223,58 @@ AppleCLCD::start(IOService *provider)
+ 	return true;
+ }
+ 
++/* 0198: how the waits went, printed every 600 frames (and the first 3 waits) */
++static struct {
++	uint64_t frames, waited, wait_abs, max_abs, late, forced;
++} sweet_fb_wait_st;
++
++/*
++ * 0198: true when the frame may be copied. Waits for the GPU work submitted before its swap. Not done in time: false
++ * (a half-drawn frame is not shown); after SWEET_FB_LATE_LIMIT such frames in a row the frames are shown anyway, so
++ * a hung GPU does not freeze what the CPU draws.
++ */
++static bool
++sweet_fb_gpu_ready(uint32_t seq, uint32_t wait_ms, uint32_t *late_streak)
++{
++	bool ok = true;
++
++	sweet_fb_wait_st.frames++;
++	if (!sweet_gpu_seq_wait(seq, 0)) {
++		const uint64_t t0 = mach_absolute_time();
++		ok = sweet_gpu_seq_wait(seq, *late_streak < SWEET_FB_LATE_LIMIT ? wait_ms : 0);
++		const uint64_t d = mach_absolute_time() - t0;
++		sweet_fb_wait_st.waited++;
++		sweet_fb_wait_st.wait_abs += d;
++		if (d > sweet_fb_wait_st.max_abs) {
++			sweet_fb_wait_st.max_abs = d;
++		}
++		if (sweet_fb_wait_st.waited <= 3) {
++			uint64_t ns = 0;
++			absolutetime_to_nanoseconds(d, &ns);
++			IOLog("SWEET FB: 0198 waited %llu us for submission %u (%s)\n", ns / 1000, seq, ok ? "done" : "NOT done");
++		}
++	}
++	if (ok) {
++		*late_streak = 0;
++	} else if (*late_streak < SWEET_FB_LATE_LIMIT) {
++		(*late_streak)++;
++		sweet_fb_wait_st.late++;
++	} else {
++		sweet_fb_wait_st.forced++;
++		ok = true;
++	}
++	if ((sweet_fb_wait_st.frames % 600) == 0) {
++		uint64_t ns = 0, max_ns = 0;
++		absolutetime_to_nanoseconds(sweet_fb_wait_st.wait_abs, &ns);
++		absolutetime_to_nanoseconds(sweet_fb_wait_st.max_abs, &max_ns);
++		IOLog("SWEET FB: 0198 frames %llu, waited %llu (mean %llu us, max %llu us), not shown %llu, shown anyway %llu\n",
++		    sweet_fb_wait_st.frames, sweet_fb_wait_st.waited,
++		    sweet_fb_wait_st.waited ? ns / sweet_fb_wait_st.waited / 1000 : 0, max_ns / 1000,
++		    sweet_fb_wait_st.late, sweet_fb_wait_st.forced);
++	}
++	return ok;
++}
++
+ void
+ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ {
+@@ -246,16 +313,24 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	}
+ 	bool flush = fb->fDirty && (count % fb->fFlushTicks) == 0;
+ 	uint8_t *rec = NULL;
++	uint32_t seq = 0;
+ 	if (flush) {
+ 		rec = (uint8_t *)IOMallocData(SWEET_FB_SWAP_REC_SIZE);
+ 		if (rec != NULL) {
+ 			memcpy(rec, fb->fPending, SWEET_FB_SWAP_REC_SIZE);
++			seq = fb->fPendingSeq;
+ 			fb->fDirty = false;
+ 		}
+ 	}
+ 	IOLockUnlock(fb->fLock);
+ 	if (rec != NULL) {
+-		fb->present(rec);
++		if (fb->fWaitMs == 0 || sweet_fb_gpu_ready(seq, fb->fWaitMs, &fb->fLateStreak)) {
++			fb->present(rec);
++		} else {
++			IOLockLock(fb->fLock);
++			fb->fDirty = true;      /* again at the next tick: this frame or a newer one */
++			IOLockUnlock(fb->fLock);
++		}
+ 		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
+ 	}
+ 	sender->setTimeoutUS(SWEET_FB_VSYNC_US);
+@@ -301,8 +376,11 @@ static uint64_t sweet_fb_swap_count;
+ void
+ AppleCLCD::swap(const uint8_t *rec)
+ {
++	const uint32_t seq = sweet_gpu_submitted_seq();
++
+ 	IOLockLock(fLock);
+ 	memcpy(fPending, rec, SWEET_FB_SWAP_REC_SIZE);
++	fPendingSeq = seq;
+ 	fDirty = true;
+ 	IOLockUnlock(fLock);
+ 	if ((++sweet_fb_swap_count % 1000) == 0) {
+@@ -393,6 +471,17 @@ AppleCLCD::present(const uint8_t *rec)
+ 			src = 0;
+ 		}
+ 		if (src != 0 && bpe == 4) {
++			/* 0198: the GPU is not coherent with the CPU's caches: drop the lines we may hold of what it wrote
++			 * (clean+invalidate: a surface the CPU drew keeps its pixels) */
++			if (fWaitMs != 0) {
++				for (int32_t y = 0; y < h; y++) {
++					const uintptr_t row = src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4;
++					for (uintptr_t line = row & ~(uintptr_t)63; line < row + (size_t)w * 4; line += 64) {
++						__asm__ volatile ("dc civac, %0" : : "r" (line) : "memory");
++					}
++				}
++				__asm__ volatile ("dsb sy" ::: "memory");
++			}
+ 			for (int32_t y = 0; y < h; y++) {
+ 				memcpy((void *)(fPixels + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4),
+ 				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+index 8d027ff..0021ddf 100644
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -5667,4 +5667,39 @@ SweetGPU::start(IOService *provider)
+ 	}
+ 	return true;
+ }
++/*
++ * 0198: for the display (SweetFramebuffer). The number of the last submission, and a wait until the GPU has retired it
++ * (its CACHE_FLUSH_TS write: the pixels are in memory). 0 = nothing was ever submitted. No lock: the fence is a word
++ * in memory that only moves forward. May sleep.
++ */
++extern "C" uint32_t
++sweet_gpu_submitted_seq(void)
++{
++	return __atomic_load_n(&sgu_seq, __ATOMIC_ACQUIRE);
++}
++
++extern "C" bool
++sweet_gpu_seq_wait(uint32_t seq, uint32_t timeout_ms)
++{
++	if (seq == 0) {
++		return true;                    /* (the GPU was never given work: its fence page may not exist) */
++	}
++	uint64_t patience = 0;
++	nanoseconds_to_absolutetime((uint64_t)timeout_ms * 1000000ull, &patience);
++	const uint64_t t0 = mach_absolute_time();
++	for (uint32_t spins = 0;; spins++) {
++		if ((int32_t)(sgu_fence_read() - seq) >= 0) {
++			return true;
++		}
++		if (mach_absolute_time() - t0 >= patience) {
++			return false;
++		}
++		if (spins < 20u) {
++			IODelay(50);
++		} else {
++			IOSleep(1);
++		}
++	}
++}
++
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+-- 
+2.43.0
+

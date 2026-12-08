@@ -97,6 +97,19 @@ pages. Ten busy 5 s windows (51 s), 1355 jobs, no lost samples, no panic or time
 So there are two limits: heavy composite jobs (guess: memory bandwidth, not tested), and something outside the GPU that
 leaves it idle (not identified).
 
+### 2026-12-09: backboardd profile while scrolling (tsample; branch `surya-tsample`, CI 48168600050)
+
+CPU sample first (62 s): backboardd 75 % of a core (one thread ~73 %) at ~19 frames/s, about 39 ms of CPU per frame.
+`vmd` (VisualVoicemail) spins a whole core at priority 4 and launchd used 31 %: not investigated.
+
+3500 samples of that thread (`/var/root/tsample backboardd 3500 7000`): 49 % running code, 51 % in a kernel call.
+Of the running samples: 76 % go through our Metal->Vulkan stack. Innermost: HakiosMetal (metal2vulkan runtime) 44 %,
+QuartzCore 20 %, Turnip 13 %, malloc 12 %, memory copy/fill 5 %. By stack: drawIndexedPrimitives ->
+`RenderCommandEncoder::draw_resident` 45 %, `end_pass` 12 %, commit 4 %. No single hot function (top self 4 %): the
+cost is spread over per-draw bookkeeping. vayu measured the same on its phones (build-m2v-bridge.sh) and already builds
+the bridge with fat LTO for cortex-a76, as we do. Newer vayu ad88c77 raises Metal threads to user-interactive QoS
+(not tried). Which cores the thread runs on is unknown. Next idea: boot CPUS=6 (A55 only) and compare.
+
 ## Status
 
 - **2026-10-24 12:28 — 🎉 SSH INTO iOS ON SURYA: `ssh root@192.168.7.2` → `iPhone:~ root#`.**

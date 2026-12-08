@@ -65,6 +65,23 @@ statistics plus the owner's eyes:
 5. Clock floor/boost (0192-0195), boot-args only: `sweetgpufloor`, `sweetgpuboostms` A/B.
 6. Submit path: CP_WAIT_FOR_IDLE per submission, fence waits polling with IOSleep(1), the cost of `sweetmtlsyncsubmit=1`.
 
+### 2026-12-08 later: TU_DEBUG flags removed; speed analysis (no build)
+
+- `/var/local/mtl2-tu-debug` is now **empty**. Owner: no glitches (dock, Settings, icons) with both `flushall` and
+  `noubwc` off. This supersedes the section "TU_DEBUG = noubwc,flushall kills the composite glitches" and list item 1.
+  Saved lines on the phone: `.pre-noflushall` (noubwc,flushall), `.pre-noubwc` (noubwc).
+- Speed: owner felt no further change from dropping noubwc. The kernel figures do NOT show a reliable gain either:
+  busy fps / mean wait / done-after were 14.4 / 36 / 48 ms (both on), 17.7 / 22 / 27 ms (flushall off),
+  14.5 / 29 / 42 ms (both off). Short samples, uncontrolled content.
+- Clock (code reading): levels 7=top asked, floor 4, every submit boosts to top for 1000 ms, IFPC/SPTP off. While frames
+  flow the top clock (800 MHz) is already requested: little headroom in boot-args. Not verified that the GMU holds it:
+  the floor code skips re-writing an unchanged level.
+- Submit path (code reading): no wait of tens of ms found. Per submission two CP_WAIT_FOR_IDLE and a flush of the whole
+  32 KiB ring; fence waits poll with IOSleep(1) (~1.15 ms).
+- The cycle counter is not a trustworthy busy measure (readings are spread from <200 to 800); the "busy all the time"
+  reading above is unconfirmed.
+- Proposed next (not built): per-submission GPU counter at start and end -> execution vs queue time and busy share.
+
 ## Status
 
 - **2026-10-24 12:28 — 🎉 SSH INTO iOS ON SURYA: `ssh root@192.168.7.2` → `iPhone:~ root#`.**

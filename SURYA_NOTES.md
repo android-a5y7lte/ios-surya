@@ -110,6 +110,29 @@ cost is spread over per-draw bookkeeping. vayu measured the same on its phones (
 the bridge with fat LTO for cortex-a76, as we do. Newer vayu ad88c77 raises Metal threads to user-interactive QoS
 (not tried). Which cores the thread runs on is unknown. Next idea: boot CPUS=6 (A55 only) and compare.
 
+### 2026-12-09, end of session: core test prepared, NOT run; a raw disk read panicked the phone
+
+**Never read `/dev/rufsroot0` (or `/dev/ufsroot0`) with dd or anything else from iOS.** An agent's read-only dd probe
+for the partition size panicked the kernel (panicked task `dd`, kernel data abort, far 0x102264000; reported by the
+owner from the phone, not captured in the PC log). Never probe the partition end; take the size from the partition
+table (`fastboot getvar partition-size:userdata`, or the GPT). Read the on-disk log ring only from recovery
+(`tools/sweet-log-pull.sh`).
+Cause, not verified: `sweet_ufs_strategy` does reject out-of-range reads (EINVAL), so "read past the end" may not be
+it. The fault address looks like a user address: the raw (physio) path probably `memcpy`s to the caller's pointer after
+`buf_map`, which would make every raw read panic. To be fixed or confirmed before any raw access.
+
+1. Boot core is core 0 (mkadt marks cpu0 `running`; SweetCPU panics unless boot phys_id is 0). So `cpus=6` is cpu0-5,
+   the six A55s, per source. `nproc` = 6 on that boot. **Not confirmed from a kernel log**: the `SWEET CPU` lines are
+   older than the 64 KiB the USB log replays (`msgbuf=` does not change that: it is a separate ring).
+2. The six-core scroll test is **not run**. Image ready: `shim/out/shim-boot-surya-test5-cpu6-gputiming.img`
+   (0199 kernel, only `cpus=8` -> `cpus=6` differs from `...cpu8-gputiming.img`).
+3. New bug: raw disk read panics the kernel (above).
+4. Owner's question "does our scheduler change already prefer fast cores?": not answered in the session. From source
+   reading: our patches contain no scheduler change. The "slow cores only when fast ones are taken" entry in the
+   comparison was yavuzhanozyer's separate HakiOS port (`hakios-xnu-kernel`), which also boots on core 7; neither
+   applies to our build. All 8 cores are one SMP cluster (cluster-type 0) in our device tree, and we have no CPU clock
+   control. Where XNU actually places backboardd on our build has not been measured.
+
 ## Status
 
 - **2026-10-24 12:28 — 🎉 SSH INTO iOS ON SURYA: `ssh root@192.168.7.2` → `iPhone:~ root#`.**

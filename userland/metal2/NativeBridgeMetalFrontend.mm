@@ -416,15 +416,27 @@ NB_RESOURCE_SPI
 // backboardd's render thread (tsample, mtl2 run 11), and most are written by the GPU alone.
 static std::unordered_map<uint32_t,uint32_t> gSurfaceSeeds;
 static os_unfair_lock gSurfaceSeedsLock=OS_UNFAIR_LOCK_INIT;
+// ios-surya flicker test: every surface is cleaned+invalidated every time (both before the GPU uses it and after it completes),
+// as newer ios-vayu does by default (its SWEET_MTL2_FLUSH mode 0). The seed shortcut below also skipped the after-completion
+// invalidate, and never cleaned again a surface written without a seed bump. SWEET_MTL2_SEED_SKIP=1 (mtl2-env) restores it.
+static bool surfaceSeedSkip() {
+ static bool on;static dispatch_once_t once;
+ dispatch_once(&once,^{
+  const char *e=getenv("SWEET_MTL2_SEED_SKIP");on=e && *e=='1';
+  NBLOG(@"native-metal: surface flush: %@",on?@"seed skip (old)":@"every surface every time");
+ });
+ return on;
+}
 static void flushSurfaces(NSMutableSet *surfaces) {
  if(!surfaces.count)return;
+ const bool seedSkip=surfaceSeedSkip();
  std::vector<std::pair<uintptr_t,size_t>> ranges;
  ranges.reserve(surfaces.count);
  os_unfair_lock_lock(&gSurfaceSeedsLock);
  for(NBTexture *texture in surfaces)if(texture.surface) {
   const uint32_t id=IOSurfaceGetID(texture.surface),seed=IOSurfaceGetSeed(texture.surface);
   auto it=gSurfaceSeeds.find(id);
-  if(it!=gSurfaceSeeds.end() && it->second==seed)continue;
+  if(seedSkip && it!=gSurfaceSeeds.end() && it->second==seed)continue;
   gSurfaceSeeds[id]=seed;
   ranges.emplace_back(reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(texture.surface)),IOSurfaceGetAllocSize(texture.surface));
  }

@@ -1,0 +1,210 @@
+From df90f895287c2c96e054ffcdd3b767a3e4daf071 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 23:07:40 +0200
+Subject: [PATCH] surya: GPU per-submission timing, measurement only (0199)
+
+The CP stores the core cycle counter and the always-on counter before the first
+IB and after the last WFI of each submission (as Linux msm a6xx_submit does).
+Every 5 s: run time, queued time and jobs for backboardd and others, the share
+of time the GPU was running, and the core clock while running. No behaviour
+change beyond the extra packets.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+ iokit/Kernel/arm/SweetGPU.cpp | 146 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 146 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetGPU.cpp b/iokit/Kernel/arm/SweetGPU.cpp
+index 0021ddf..fa292bb 100644
+--- a/iokit/Kernel/arm/SweetGPU.cpp
++++ b/iokit/Kernel/arm/SweetGPU.cpp
+@@ -81,6 +81,7 @@ extern "C" ppnum_t pmap_find_phys(struct pmap *pmap, addr64_t va);
+ extern "C" struct pmap *get_task_pmap(task_t task);
+ extern "C" void flush_dcache64(addr64_t addr, unsigned length, int phys);
+ extern "C" uint64_t mach_absolute_time(void);
++extern "C" void proc_selfname(char *buf, int size);
+ extern "C" void absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
+ /* osfmk/arm/memory_types.h: VM_MEM_NOT_CACHEABLE|VM_MEM_COHERENT. Not included
+  * directly because that header is not reachable from iokit. */
+@@ -4546,6 +4547,139 @@ sgu_seen_up_to(uint32_t v)
+ 	}
+ }
+ 
++/*
++ * 0199: measurement only. Where a submission's time goes, from counters the CP itself writes (as Linux msm's
++ * a6xx_submit does): before the first IB and after the last WFI it stores the core cycle counter (CP perf counter 0,
++ * PERF_CP_ALWAYS_COUNT, 0181) and the always-on counter (19.2 MHz) into a slot of the CP scratch page, then the
++ * submission number as the slot's tag. Only the CP writes the slots. Queued = start stamp minus the cycle counter the
++ * CPU read as it rang the doorbell (cycles the core spent on earlier work). Run time comes from the always-on counter
++ * if it moves, else from cycles at the clock asked for.
++ */
++#define SGU_TM_OFF        0x800u                  /* in the CP scratch page */
++#define SGU_TM_SLOTS      32u
++#define SGU_TM_STRIDE     64u
++#define SGU_TM_TAG        32u                     /* start cycles 0, start AO 8, end cycles 16, end AO 24 */
++static struct {
++	uint64_t cyc_at_submit;
++	uint32_t seq, other;                          /* other: not backboardd */
++} sgu_tm_sub[SGU_TM_SLOTS];
++static uint32_t sgu_tm_next = 1;                  /* oldest submission not read back yet */
++static struct sgu_tm_sum {
++	uint64_t n, run_us, run_max, queue_us, queue_max, slow, cycles, ao;
++} sgu_tm[2];
++static uint64_t sgu_tm_lost, sgu_tm_odd;
++
++static uint64_t
++sgu_tm_cycles(void)
++{
++	uint32_t hi = cp_rd(sweet_gpu_core, 0x0401u), lo = cp_rd(sweet_gpu_core, 0x0400u);
++	const uint32_t hi2 = cp_rd(sweet_gpu_core, 0x0401u);
++	if (hi2 != hi) {
++		hi = hi2;
++		lo = cp_rd(sweet_gpu_core, 0x0400u);
++	}
++	return ((uint64_t)hi << 32) | lo;
++}
++
++/* the CP stores a 64-bit counter pair (CP_REG_TO_MEM, CNT 2, 64B) */
++static void
++sgu_tm_emit_reg(uint32_t reg, uint32_t va)
++{
++	cp_emit(pm4_pkt7(0x3eu, 3));
++	cp_emit(reg | (2u << 18) | (1u << 30));
++	cp_emit(va);
++	cp_emit(0);
++}
++
++static void
++sgu_tm_emit_start(uint32_t seq)
++{
++	const uint32_t va = CP_VA_SCRATCH + SGU_TM_OFF + (seq % SGU_TM_SLOTS) * SGU_TM_STRIDE;
++	sgu_tm_emit_reg(0x0400u, va);                 /* RBBM_PERFCTR_CP_0 */
++	sgu_tm_emit_reg(0x0980u, va + 8u);            /* CP_ALWAYS_ON_COUNTER */
++}
++
++static void
++sgu_tm_emit_end(uint32_t seq)
++{
++	const uint32_t va = CP_VA_SCRATCH + SGU_TM_OFF + (seq % SGU_TM_SLOTS) * SGU_TM_STRIDE;
++	sgu_tm_emit_reg(0x0400u, va + 16u);
++	sgu_tm_emit_reg(0x0980u, va + 24u);
++	cp_emit(pm4_pkt7(GPU_CP_MEM_WRITE, 3));
++	cp_emit(va + SGU_TM_TAG);
++	cp_emit(0);
++	cp_emit(seq);
++}
++
++/* read back the finished submissions' slots (under sgu_lock) */
++static void
++sgu_tm_harvest(void)
++{
++	const uint32_t done = sgu_fence_read();
++	const uint32_t mhz = sweet_gpu_freq_mhz ? sweet_gpu_freq_mhz : 800u;
++
++	while ((int32_t)(done - sgu_tm_next) >= 0) {
++		const uint32_t seq = sgu_tm_next, i = seq % SGU_TM_SLOTS;
++		const vm_offset_t slot = cp_block_kva + CP_BLK_SCRATCH + SGU_TM_OFF + i * SGU_TM_STRIDE;
++		__asm__ volatile ("dc ivac, %0" : : "r" (slot) : "memory");
++		__asm__ volatile ("dsb sy" ::: "memory");
++		const volatile uint64_t *q = (const volatile uint64_t *)slot;
++		if (sgu_tm_sub[i].seq != seq) {
++			sgu_tm_lost++;                        /* the slot was used again before we got here */
++			sgu_tm_next++;
++			continue;
++		}
++		if (*(const volatile uint32_t *)(slot + SGU_TM_TAG) != seq) {
++			if ((int32_t)(done - seq) < 2) {
++				break;                            /* the tag is written just after the fence */
++			}
++			sgu_tm_lost++;
++			sgu_tm_next++;
++			continue;
++		}
++		const uint64_t c0 = q[0], a0 = q[1], c1 = q[2], a1 = q[3];
++		sgu_tm_next++;
++		if (c1 < c0) {
++			sgu_tm_odd++;                         /* the counter restarted under us */
++			continue;
++		}
++		const uint64_t cycles = c1 - c0, ao = a1 > a0 ? a1 - a0 : 0;
++		const uint64_t run_us = ao ? ao * 10u / 192u : cycles / mhz;
++		const uint64_t queue_us = c0 > sgu_tm_sub[i].cyc_at_submit ? (c0 - sgu_tm_sub[i].cyc_at_submit) / mhz : 0;
++		struct sgu_tm_sum *t = &sgu_tm[sgu_tm_sub[i].other];
++		t->n++;
++		t->run_us += run_us;
++		t->run_max = run_us > t->run_max ? run_us : t->run_max;
++		t->queue_us += queue_us;
++		t->queue_max = queue_us > t->queue_max ? queue_us : t->queue_max;
++		t->slow += run_us > 16667u ? 1u : 0u;
++		t->cycles += cycles;
++		t->ao += ao;
++	}
++}
++
++/* every 5 s, from sgu_stats_tick; span_us: since the last print */
++static void
++sgu_tm_print(uint64_t span_us)
++{
++	static const char *const who[2] = { "backboardd", "others" };
++	for (int k = 0; k < 2; k++) {
++		const struct sgu_tm_sum *t = &sgu_tm[k];
++		if (t->n == 0) {
++			continue;
++		}
++		printf("SWEET GPU: 0199 %s: jobs %llu, run mean %llu us max %llu us (over 16 ms: %llu), queued mean %llu us max %llu us, core MHz while running %llu (0: no always-on counter)\n",
++		    who[k], t->n, t->run_us / t->n, t->run_max, t->slow, t->queue_us / t->n, t->queue_max,
++		    t->ao ? t->cycles * 192u / (t->ao * 10u) : 0);
++	}
++	const uint64_t run = sgu_tm[0].run_us + sgu_tm[1].run_us;
++	printf("SWEET GPU: 0199 window %llu ms: GPU running %llu ms (%llu%%), run time from the %s, slots lost %llu, counter restarts %llu\n",
++	    span_us / 1000u, run / 1000u, span_us ? run * 100u / span_us : 0,
++	    (sgu_tm[0].ao + sgu_tm[1].ao) ? "always-on counter" : "cycle counter at the asked clock", sgu_tm_lost, sgu_tm_odd);
++	bzero(sgu_tm, sizeof(sgu_tm));
++	sgu_tm_lost = sgu_tm_odd = 0;
++}
++
+ static void
+ sgu_stats_tick(void)
+ {
+@@ -4568,6 +4702,7 @@ sgu_stats_tick(void)
+ 	}
+ 	last_cyc = cyc;
+ 	last_t = now;
++	sgu_tm_print(sgu_ns(now - sgu_st.start) / 1000u);
+ 	printf("SWEET GPU: 5s: core cycles/us %llu (asked %u MHz, %s, DCVS_RETURN 0x%x)\n", mhz, sweet_gpu_freq_mhz,
+ 	    sweet_gpu_freq_ok == 2u ? "HFI vote acked" : sweet_gpu_freq_ok ? "DCVS OOB acked" : "not acked/not asked",
+ 	    sweet_gpu_dcvs_return);
+@@ -5248,10 +5383,12 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 	}
+ 	seq = ++sgu_seq;
+ 	sgu_sub_at[seq & 255u] = mach_absolute_time();
++	sgu_tm_harvest();              /* 0199: (reads the fence: before this submission is in the ring) */
+ 	sgu_stats_tick();
+ 	sweet_gpu_submit_boost();      /* 0195: arm the top-level boost window for sweetgpuboostms ms */
+ 	sweet_gpu_floor_bump();        /* 0192: re-assert DCVS floor at most every 50 ms */
+ 	__asm__ volatile ("dsb sy" ::: "memory");
++	sgu_tm_emit_start(seq);        /* 0199 */
+ 	for (uint32_t i = 0; i < req->nr_cmds; i++) {
+ 		uint32_t h = sgu_hk_slot(bos[cmds[i].submit_idx].handle);
+ 		uint64_t va = (uint64_t)SGU_VA_BASE + (uint64_t)sgu_buf[h].first_unit * SGU_UNIT + sgu_buf[h].offset +
+@@ -5274,7 +5411,16 @@ sgu_hk_submit(const void *owner, task_t task, struct sgu_msm_gem_submit *req, ui
+ 	cp_emit(0);
+ 	cp_emit(seq);
+ 	cp_emit(pm4_pkt7(38u, 0));
++	sgu_tm_emit_end(seq);          /* 0199 */
+ 	to_memory(cp_block_kva + CP_BLK_RING, CP_RING_BYTES);
++	{
++		char name[32] = { 0 };
++		proc_selfname(name, sizeof(name));
++		const uint32_t i = seq % SGU_TM_SLOTS;
++		sgu_tm_sub[i].seq = seq;
++		sgu_tm_sub[i].other = strncmp(name, "backboardd", sizeof(name)) != 0 ? 1u : 0u;
++		sgu_tm_sub[i].cyc_at_submit = sgu_tm_cycles();
++	}
+ 	cp_wr(sweet_gpu_core, A6XX_CP_RB_WPTR, cp_wptr);
+ 	/* a buffer the GPU is reading or writing now has this fence as its last */
+ 	for (uint32_t i = 0; i < req->nr_bos; i++) {
+-- 
+2.43.0
+

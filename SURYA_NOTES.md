@@ -13,6 +13,58 @@ reference. **This file is the handoff for the surya port.**
 | Panel | **Huaxing** variant (confirmed by the owner while testing postmarketOS) |
 | Dev PC | Linux Mint |
 
+## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
+
+**Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,
+screen off/on works. Scrolling and app opens are still laggy.
+
+**Root cause.** The surya display path never waited for the GPU. SwapEnd only recorded the frame and the vsync timer
+CPU-copied the surface to the panel. HakiosMetal deliberately does not wait in backboardd, because it expects the
+kernel's swap to (the 0243 comment in `NativeBridgeMetalFrontend.mm`). Frames were copied while still being drawn.
+
+**Fix (`xnu/patches/0198`).** A present thread, kicked by the vsync timer, waits for the last GPU submission made before
+the swap, cleans+invalidates the CPU's view of the surface and copies it. The timer never blocks on the GPU. No give-up
+rule: every frame waits up to `sweetfbwait` ms (default 1000, 0 = off), then is copied as is. A panel lock keeps a
+late copy from repainting during the power-off fade. Statistics every 5 s (`SWEET FB: 0198 ...`) while frames come.
+It waits for all work submitted before the swap (surya's 0x7b imports are not tied to surfaces, unlike vayu's gpuFence).
+
+- The first version waited on the timer thread and stopped waiting after 3 late frames: less glitching, then it crept back.
+- Did not change the glitches: `sweetmtlsyncsubmit=1` alone, flushing every IOSurface in the frontend (slower),
+  `TU_DEBUG=sysmem` (worse, black patches).
+- Not covered: SwapWait is still a no-op, so backboardd can redraw a surface the kernel has not copied yet. Counted as
+  "same surface again": 13 of 405 copies in the test boot, with no visible glitch reported.
+
+**Tested configuration.** Kernel: CI xnu run 48153243415 (commit 2549bf1, built on `macos-15-intel`: arm64 runners
+were unavailable). Image: `shim/out/shim-boot-surya-test5-cpu8-fbthread.img` (RAM boot only). Metal bundle: plain
+vayu cabd902 + `userland/turnip-surya/0200` (CI 47708534543). `/var/local/mtl2-tu-debug` = `noubwc,flushall`.
+Build:
+
+    CPUS=8 ARGS="sweetgpu=18 sweetzap=1 sweetusb=2 sweetmtl=1 sweetgpulevel=7 sweetbwap=1 sweetgpufloor=4 sweetmtlsyncsubmit=1" tools/surya-test4.sh KERNEL 5
+
+Keep `sweetmtlsyncsubmit=1`: it makes backboardd's work reach the kernel before its SwapEnd. 0198 was never tried
+without it.
+
+**Measured under load** (three busy 5 s windows, 15 s in all, a small sample): 14 frames/s copied, 70 % had to wait,
+mean wait 36 ms (max 124 ms, none over the limit), copy 3.9 ms. GPU submit-to-seen-done mean 48 ms (max 148 ms) with
+about 24 submissions/s; an earlier boot reached a 117 ms mean. That figure includes queueing and detection delay: it
+is NOT the execution time of one job.
+
+### Next session: GPU speed (nothing started)
+
+Observation to explain: in 3 of 5 busy windows the cycle counter read ~800 MHz effective, i.e. the core looked busy
+nearly all the time at the top clock (in the other two ~120-130). If the counter is right, clock policy is not the
+first limit; the work itself or its memory bandwidth is. Check in this order, one change at a time, using the 0198
+statistics plus the owner's eyes:
+
+1. `TU_DEBUG`: drop `flushall`, then `noubwc` (config file + respring, no build). Both are costly debug options added
+   against these glitches before the cause was known (section "TU_DEBUG = noubwc,flushall" below).
+2. Split queueing from execution: GPU timestamps at the start and end of each submission (kernel patch), and jobs per frame.
+3. Confirm the busy figure with a real busy counter; do not rely on the cycle counter alone.
+4. Memory bandwidth: is the AP-side RPMh vote (`sweetbwap=1`, 0188) really in effect? The GMU-side DCVS_BW_SETTING is 0
+   (0190, as ios-redfin). Measure a fill/copy rate against a Linux or Android figure for this phone.
+5. Clock floor/boost (0192-0195), boot-args only: `sweetgpufloor`, `sweetgpuboostms` A/B.
+6. Submit path: CP_WAIT_FOR_IDLE per submission, fence waits polling with IOSleep(1), the cost of `sweetmtlsyncsubmit=1`.
+
 ## Status
 
 - **2026-10-24 12:28 — 🎉 SSH INTO iOS ON SURYA: `ssh root@192.168.7.2` → `iPhone:~ root#`.**

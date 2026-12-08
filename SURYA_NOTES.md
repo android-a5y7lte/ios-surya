@@ -82,6 +82,21 @@ statistics plus the owner's eyes:
   reading above is unconfirmed.
 - Proposed next (not built): per-submission GPU counter at start and end -> execution vs queue time and busy share.
 
+### 2026-12-08: GPU timing result (patch 0199, branch `surya-0199-timing` @ 9a22582, not merged)
+
+Boot `shim-boot-surya-test5-cpu8-gputiming.img` (CI 48161637013). Routine: 60 s scrolling Settings + 60 s swiping home
+pages. Ten busy 5 s windows (51 s), 1355 jobs, no lost samples, no panic or timeout:
+
+- Every GPU job came from **backboardd**; no other process submitted.
+- Run time per job: mean 15.6 ms, max 50 ms, 52 % over 16.7 ms. 26.7 jobs/s, 16 frames/s copied to the panel.
+- Queued behind earlier jobs: mean 12 ms, max 137 ms.
+- GPU running 42 % of the time (17-71 % per window): idle more than half the time while scrolling.
+- Core clock while running 798 MHz: clock settings are not the limit (list items 3 and 5 closed).
+- Frontend (log slice): median command buffer 8 render passes, 86 draws, ~9.3 Mpx of pass area (screen is 2.7 Mpx).
+
+So there are two limits: heavy composite jobs (guess: memory bandwidth, not tested), and something outside the GPU that
+leaves it idle (not identified).
+
 ## Status
 
 - **2026-10-24 12:28 — 🎉 SSH INTO iOS ON SURYA: `ssh root@192.168.7.2` → `iPhone:~ root#`.**

@@ -158,6 +158,26 @@ of each 5 s window; of its 1193 on-CPU samples, cores 0-5 (A55) 94.0%, cores 6-7
 (per core 284 237 183 206 130 82 39 32). An even spread would give the A76 25%. Raw lines: logs/coreprobe-scroll.txt
 (untracked). Next: steer it to cores 6/7 (cpumask boot-arg or big-first rotation masks as in vayu) and compare.
 
+### 2026-12-09/10 handoff: fast cores don't help; Vec-reserve bundle building
+
+- **cpumask test** (patch 0202 on `surya-coreprobe` e338d19, CI 48405328984: `cpumask=` alone now picks the cores; before,
+  the SWEET opt-in forced cpus=1). Image `shim/out/shim-boot-surya-test5-cpumask-c1-coreprobe.img` (core 0 + the two
+  A76s, probe on). Booted fine (nproc 3, no panic, boot ~2x slower). Observation: render thread on the A76s 64% of
+  its on-CPU time (was 6% with 8 cores); GPU jobs per 5 s 68-172 vs ~80-200 on 8 cores. **Owner: same speed.**
+  So core placement is not the limit; the per-draw CPU cost in metal2vulkan is.
+- **Vec-reserve patch** (branch `surya-m2v-reserve` bda5382): `userland/m2v-surya/9001-surya-reserve-per-draw-vecs.patch`
+  (capacity only, in bind_buffers, command_uses, graphics instantiate) and a metal-surya.yml step copying
+  `userland/m2v-surya/*.patch` into the bridge patches. Ceiling: Vec growth is 3.9% of the render thread (first
+  profile, 67/1704 running samples), so expect at most a few %, likely not felt. `cargo check` passes locally.
+  Bundle CI **48414745248** (vayu_ref cabd902155f0..., default repo, bundle=true, macos-15-intel) was still running
+  at the stop; result not checked. Next: check it, install like the cabd902+0200 bundle (backup first), respring,
+  scroll test + tsample.
+- Runtime source for reading/patching: `work/m2v-src` (steelbrain/metal2vulkan 720ef1c + vayu bridge patches, commit
+  6f8ac06 = baseline; untracked). Saved kernel: `work/kernels/kernel-0202-e338d19.sweet`.
+- Bigger wins need the per-draw path itself (draw_resident ~47% of running samples: settle_draw, Recording::record,
+  instantiate, bind; per-field Vec<u8> allocations in instantiate; per-key Vec in EncoderUses::record).
+- Phone at stop: RAM-booted from the cpumask image; `sweet-usbnet.sh` PID 11522 was still running on the PC.
+
 ## Status
 
 - **2026-10-24 12:28 — 🎉 SSH INTO iOS ON SURYA: `ssh root@192.168.7.2` → `iPhone:~ root#`.**

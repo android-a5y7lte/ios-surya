@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 12:00:00 +0200
+Subject: [PATCH] surya: core probe, which CPU runs each thread of a process (0201)
+
+Measurement only. Boot-arg sweetcoreprobe=<process name> (default off): a kernel
+thread looks every 20 ms at each thread of that process (thread state, and
+last_processor->active_thread == thread for "on that CPU now") and every 5 s
+prints the threads that were on a CPU or runnable in at least 5 % of the samples:
+  SWEET CORE: backboardd[56] tid T (idx N): S samples, on-cpu P%, runq Q%, cpu0-7 a b c d e f g h
+cpu6 and cpu7 are the Cortex-A76. Reads thread state without locks (a statistic);
+takes the task lock for a moment per sample. Compiles with the local clang on the
+0197 tree; not booted.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1040,6 +1040,43 @@
+ 	task_unlock(task);
+ }
+ 
++
++/*
++ * Core probe (boot-arg sweetcoreprobe=<process name>): one look at where each thread of a process is now.
++ * counts[tn]: 0..7 on that CPU, 8 runnable but not on a CPU, 9 waiting. tid[tn] is the thread id.
++ * Unlocked reads of thread state: a statistic, a torn read costs one wrong sample.
++ */
++#define SWEET_PROBE_THREADS 48
++void sweet_core_probe_task(task_t task, uint64_t *tid, uint32_t (*counts)[10], int *nthreads);
++
++void
++sweet_core_probe_task(task_t task, uint64_t *tid, uint32_t (*counts)[10], int *nthreads)
++{
++	thread_t thread;
++	int tn = 0;
++
++	task_lock(task);
++	queue_iterate(&task->threads, thread, thread_t, task_threads) {
++		if (tn >= SWEET_PROBE_THREADS) {
++			break;
++		}
++		tid[tn] = thread->thread_id;
++		if (thread->state & TH_RUN) {
++			processor_t pr = thread->last_processor;
++			if (pr != PROCESSOR_NULL && pr->active_thread == thread && pr->cpu_id >= 0 && pr->cpu_id < 8) {
++				counts[tn][pr->cpu_id]++;
++			} else {
++				counts[tn][8]++;
++			}
++		} else {
++			counts[tn][9]++;
++		}
++		tn++;
++	}
++	task_unlock(task);
++	*nthreads = tn;
++}
++
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ kern_return_t
+diff --git a/bsd/dev/sweet_sample.c b/bsd/dev/sweet_sample.c
+--- a/bsd/dev/sweet_sample.c
++++ b/bsd/dev/sweet_sample.c
+@@ -78,6 +78,83 @@
+ 	}
+ }
+ 
++
++/*
++ * Core probe: boot-arg sweetcoreprobe=<process name> (default off). Every 20 ms it records, for each thread of the
++ * process, the CPU it is running on (or runnable, or waiting); every 5 s it prints the threads that were on a CPU or
++ * runnable in at least 5 % of the samples, then starts over:
++ *   SWEET CORE: name[pid] tid T (idx N): S samples, on-cpu P %, runq Q %, cpu0 .. cpu7 (counts)
++ * Starts 60 s after boot. Read-only apart from the task lock held for a moment per sample.
++ */
++#define SWEET_PROBE_THREADS 48
++extern void sweet_core_probe_task(task_t task, uint64_t *tid, uint32_t (*counts)[10], int *nthreads);
++
++static int sweet_probe_found;
++
++static int
++sweet_probe_find(proc_t p, void *arg)
++{
++	char name[32];
++	proc_name(proc_pid(p), name, sizeof(name));
++	if (strcmp(name, (const char *)arg) == 0) {
++		sweet_probe_found = proc_pid(p);
++		return PROC_RETURNED_DONE;
++	}
++	return PROC_RETURNED;
++}
++
++static void
++sweet_core_probe_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	static int chan;
++	static uint64_t tid[SWEET_PROBE_THREADS];
++	static uint32_t counts[SWEET_PROBE_THREADS][10];
++	char want[32];
++
++	if (!PE_parse_boot_argn("sweetcoreprobe", want, sizeof(want)) || want[0] == '\0' || want[0] == '-') {
++		return;
++	}
++	(void)tsleep(&chan, PZERO, "swcore", 60 * hz);
++	int step = hz >= 100 ? hz / 50 : 1;     /* 20 ms */
++	for (;;) {
++		uint32_t samples = 0;
++		int nthreads = 0, pid = 0;
++		bzero(counts, sizeof(counts));
++		bzero(tid, sizeof(tid));
++		sweet_probe_found = 0;
++		proc_iterate(PROC_ALLPROCLIST, sweet_probe_find, want, NULL, NULL);
++		pid = sweet_probe_found;
++		for (int i = 0; i < 250; i++) {
++			task_t task = TASK_NULL;
++			if (pid > 0) {
++				proc_t pr = proc_find(pid);
++				if (pr != PROC_NULL) {
++					task = proc_task(pr);
++					if (task != TASK_NULL) {
++						sweet_core_probe_task(task, tid, counts, &nthreads);
++						samples++;
++					}
++					proc_rele(pr);
++				}
++			}
++			(void)tsleep(&chan, PZERO, "swcore", step);
++		}
++		for (int t = 0; t < nthreads && samples; t++) {
++			uint32_t on = 0;
++			for (int c = 0; c < 8; c++) {
++				on += counts[t][c];
++			}
++			if ((on + counts[t][8]) * 20 < samples) {
++				continue;
++			}
++			printf("SWEET CORE: %s[%d] tid %llu (idx %d): %u samples, on-cpu %u%%, runq %u%%, cpu0-7 %u %u %u %u %u %u %u %u\n",
++			    want, pid, tid[t], t, samples, on * 100 / samples, counts[t][8] * 100 / samples,
++			    counts[t][0], counts[t][1], counts[t][2], counts[t][3],
++			    counts[t][4], counts[t][5], counts[t][6], counts[t][7]);
++		}
++	}
++}
++
+ void
+ sweet_sample_start(void)
+ {
+@@ -85,4 +162,7 @@
+ 	if (kernel_thread_start(sweet_sample_thread, NULL, &thread) == KERN_SUCCESS) {
+ 		thread_deallocate(thread);
+ 	}
++	if (kernel_thread_start(sweet_core_probe_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
+ }
+-- 
+2.43.0

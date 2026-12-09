@@ -133,6 +133,21 @@ it. The fault address looks like a user address: the raw (physio) path probably 
    applies to our build. All 8 cores are one SMP cluster (cluster-type 0) in our device tree, and we have no CPU clock
    control. Where XNU actually places backboardd on our build has not been measured.
 
+### 2026-12-09: second backboardd profile (tsample, 8 cores, scrolling Settings)
+
+Observation: 1000 samples at 7000 us of the busiest thread (#5, 81% of a core over 1 s; the first profile had 73%).
+73% of samples running user code, 27% inside kernel calls. Running, by library: HakiosMetal 47.5%, QuartzCore 16.7%,
+malloc 13%, turnip 10.4%. `RenderCommandEncoder::draw_resident` is on the stack in 48% of running samples (46% in the
+first profile). Next frame in from draw_resident: settle_draw 15%, Recording::record 13.5%, bind::graphics::instantiate
+9.7%, binding::bind 6.9%, command_uses 4.6%. No function above 5.5% of running time. 18-26% of malloc time comes from
+`RawVec::finish_grow` (Vecs growing without reserved capacity). Raw data: scratchpad only; reproduce with
+`tsample backboardd 1000 7000` and the report script.
+Reading (guess): the render thread is CPU-bound in the Rust Metal-to-Vulkan layer (per-draw bookkeeping), not GPU-bound.
+Which core that thread runs on is NOT known: nothing on the phone reports a thread's core (no `pth_curcpu` in this
+XNU, `thread_info` has none, no sysctl/top/spindump). Options: add `thread->last_processor->cpu_id` to the kernel
+sampler in `bsd/dev/sweet_sample.c` (needs a CI kernel build), or run the six-core image (`cpus=6`, cores 0-5 per
+source) and compare.
+
 ## Status
 
 - **2026-10-24 12:28 — 🎉 SSH INTO iOS ON SURYA: `ssh root@192.168.7.2` → `iPhone:~ root#`.**

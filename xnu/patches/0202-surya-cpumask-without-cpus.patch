@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.7" <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 18:00:00 +0200
+Subject: [PATCH] surya: let cpumask= choose the cores (0202)
+
+Without cpus=, the SWEET opt-in set cpus=1 even when cpumask= was given, so
+cpumask alone started only the boot core (and cpus= with cpumask= panics).
+Now cpumask= alone selects the cores it names, clamped to SWEET_SMP_MAX_CPUS.
+For tests such as cpumask=0xc1: core 0 (the boot core, required) and the two
+A76s. Logical CPU numbers are then 0, 1, 2 for physical cores 0, 6, 7; the
+IOCPU nubs (ml_get_cpu_number), SweetCPU (topology phys_id) and the GIC
+redistributor lookup (MPIDR) all go by MPIDR, so the gap is handled.
+
+Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PwoWwiTNjKdfCksowemAgM
+---
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -957,7 +957,7 @@
+ 
+ #if defined(SWEET)
+ 	/* Opt in to SMP: cpus=N (N <= SWEET_SMP_MAX_CPUS; cores 6-7 are the A76s). */
+-	if (!cpus_boot_arg_present || cpu_boot_arg == 0) {
++	if ((!cpus_boot_arg_present && !cpumask_boot_arg_present) || cpu_boot_arg == 0) {
+ 		cpu_boot_arg = 1;
+ 	}
+ 	if (cpu_boot_arg > SWEET_SMP_MAX_CPUS) {
+-- 
+2.43.0

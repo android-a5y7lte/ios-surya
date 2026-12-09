@@ -148,6 +148,16 @@ XNU, `thread_info` has none, no sysctl/top/spindump). Options: add `thread->last
 sampler in `bsd/dev/sweet_sample.c` (needs a CI kernel build), or run the six-core image (`cpus=6`, cores 0-5 per
 source) and compare.
 
+### 2026-12-09: backboardd's render thread runs on the A55s (core probe, patch 0201)
+
+Patch 0201 (branch `surya-coreprobe` 26e0d2d, on top of 0199; CI 48330760293) adds boot-arg `sweetcoreprobe=<process>`:
+every 20 ms it notes the CPU each thread of the process is on, printing `SWEET CORE:` lines every 5 s. Image
+`shim/out/shim-boot-surya-test5-cpu8-coreprobe.img` (8 cores, timing args + `sweetcoreprobe=backboardd`). No panic.
+Observation, 60 s scrolling Settings: the render thread (tid 1215, the tsample "busy thread") was on a CPU in 43-90%
+of each 5 s window; of its 1193 on-CPU samples, cores 0-5 (A55) 94.0%, cores 6-7 (A76) 6.0%
+(per core 284 237 183 206 130 82 39 32). An even spread would give the A76 25%. Raw lines: logs/coreprobe-scroll.txt
+(untracked). Next: steer it to cores 6/7 (cpumask boot-arg or big-first rotation masks as in vayu) and compare.
+
 ## Status
 
 - **2026-10-24 12:28 — 🎉 SSH INTO iOS ON SURYA: `ssh root@192.168.7.2` → `iPhone:~ root#`.**

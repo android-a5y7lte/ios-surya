@@ -8,7 +8,7 @@ name: metal-surya
 on:
   push:
     branches: [surya]
-    paths: ['.github/workflows/metal-surya.yml', 'userland/turnip-surya/**']
+    paths: ['.github/workflows/metal-surya.yml', 'userland/turnip-surya/**', 'userland/m2v-surya/**']
   workflow_dispatch:
     inputs:
       runner:
@@ -82,6 +82,15 @@ jobs:
           METAL_WORK="$RUNNER_TEMP/metal-work" sh userland/turnip/build.sh
           mkdir -p "$GITHUB_WORKSPACE/metal-out"
           cp userland/turnip/out/vktest userland/turnip/out/v2test userland/turnip/out/libvulkan_freedreno.dylib "$GITHUB_WORKSPACE/metal-out/"
+
+      - name: Add ios-surya metal2vulkan patches
+        if: inputs.bundle || github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          # tools/build-m2v-bridge.sh applies userland/metal2/bridge/patches/*.patch in name order; ours (9xxx) go last.
+          # Copied before the cache step, so they change its key.
+          if compgen -G "$GITHUB_WORKSPACE/userland/m2v-surya/*.patch" > /dev/null; then cp "$GITHUB_WORKSPACE"/userland/m2v-surya/*.patch vayu/userland/metal2/bridge/patches/; else echo "no m2v-surya patches"; fi
+          ls vayu/userland/metal2/bridge/patches
 
       - name: Cache metal2vulkan Rust bridge
         id: m2v-cache

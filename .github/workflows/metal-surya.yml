@@ -42,16 +42,23 @@ jobs:
           ref: ${{ inputs.vayu_ref || 'a9a21fa25336eb3c3af58214fca383a70871d7c6' }}
           path: vayu
 
-      - name: Install host deps, LLVM, Rust 1.98.0, and select Xcode
+      - name: Install brew formulae (LLVM pinned to 22)
+        # Floating `llvm` moved to 23.1.7_1, which has no Intel-macOS bottle: brew then compiles LLVM from source and
+        # the job sat in this step until the 90 min limit (runs 48813686681, 48839912967). Earlier runs poured
+        # llvm 22.1.8_2. llvm@22 (22.1.8) has an Intel bottle; --force-bottle fails at once instead of compiling.
+        timeout-minutes: 15
         run: |
-          brew install bison flex ninja glslang llvm rustup
+          brew install --force-bottle bison flex ninja glslang llvm@22 rustup
+
+      - name: Install Rust 1.98.0 and select Xcode
+        run: |
           XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1 || true)
           [ -n "$XC" ] || XC=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
           echo "Selected Xcode: $XC"
           echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
           sudo xcode-select -s "$XC"
           xcrun --sdk iphoneos --show-sdk-path
-          for b in "$(brew --prefix rustup)/bin" "$(brew --prefix bison)/bin" "$(brew --prefix flex)/bin" "$(brew --prefix llvm)/bin"; do
+          for b in "$(brew --prefix rustup)/bin" "$(brew --prefix bison)/bin" "$(brew --prefix flex)/bin" "$(brew --prefix llvm@22)/bin"; do
             echo "$b" >> "$GITHUB_PATH"
           done
           export PATH="$(brew --prefix rustup)/bin:$PATH"
@@ -59,6 +66,19 @@ jobs:
             rustup toolchain install 1.98.0 --profile minimal
             rustup target add aarch64-apple-ios --toolchain 1.98.0
           fi
+
+      - name: Toolchain fingerprint
+        # Everything that can change a build without a commit changing: compare this block between runs.
+        run: |
+          set +e
+          export PATH="$(brew --prefix rustup)/bin:$PATH"
+          echo "== runner"; sw_vers; uname -m; echo "image: ${ImageOS:-?} ${ImageVersion:-?}"
+          echo "== brew formulae (name version)"; brew list --versions bison flex ninja glslang llvm@22 rustup
+          echo "== brew: any other llvm installed?"; brew list --versions | grep -E '^llvm'
+          echo "== xcode / sdk"; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; xcrun --sdk iphoneos --show-sdk-path
+          echo "== rust"; rustc +1.98.0 -vV; cargo +1.98.0 -V; rustup target list --toolchain 1.98.0 --installed
+          echo "== llvm-as / clang on PATH"; command -v llvm-as; llvm-as --version | head -3; clang --version | head -1
+          echo "== bison / flex / ninja / glslang"; bison --version | head -1; flex --version; ninja --version; glslangValidator --version | head -1
 
       - name: Build Turnip (HakiosGPU KMD)
         run: |
@@ -100,6 +120,10 @@ jobs:
           cp "$LOCK" "$RUNNER_TEMP/metal-work/m2v-bridge/Cargo.lock"
           sed -i '' 's/cargo +1\.98\.0 build --release/cargo +1.98.0 build --locked --release/' vayu/tools/build-m2v-bridge.sh
           grep -q 'cargo +1.98.0 build --locked --release' vayu/tools/build-m2v-bridge.sh || { echo "could not add --locked to build-m2v-bridge.sh"; exit 1; }
+          # the script finds llvm-as through `brew --prefix llvm`; only llvm@22 is installed now
+          sed -i '' 's/brew --prefix llvm 2>/brew --prefix llvm@22 2>/' vayu/tools/build-m2v-bridge.sh
+          grep -q 'brew --prefix llvm@22 2>' vayu/tools/build-m2v-bridge.sh || { echo "could not point build-m2v-bridge.sh at llvm@22"; exit 1; }
+          if grep -rn 'brew --prefix llvm\b' vayu/tools vayu/userland 2>/dev/null | grep -v 'llvm@22'; then echo "other brew --prefix llvm users above"; exit 1; fi
           shasum -a 256 "$LOCK"
 
       - name: Cache metal2vulkan Rust bridge

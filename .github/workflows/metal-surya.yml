@@ -46,8 +46,11 @@ jobs:
         # Homebrew builds no bottles for Intel macOS any more (since Sept 2026). `brew install ... llvm rustup` pulled
         # llvm 23.1.7_1 (rustup 1.29.3 depends on it) plus ~20 formulae from source and sat here until the 90 min limit
         # (runs 48813686681, 48839912967); --force-bottle (run 48866323161) fails on flex/glslang/rustup instead.
-        # The image already has llvm@22 22.1.8 (what the stable bundle was built with), ninja and rustup 1.29.1, and
-        # Rust 1.98.0 comes from rustup itself, so install only what is missing, upgrade nothing, never take llvm 23.
+        # macos-15-intel hands out different images run to run: 20261207.0896.2 has llvm@22 22.1.8, ninja and rustup
+        # 1.29.1 preinstalled (run 48866323161); 20260824.0482.1 (the earlier green runs, which poured llvm 22.1.8_2)
+        # has not llvm@22 (run 48867627284). So: install only what is missing, upgrade nothing, never take llvm 23.
+        # llvm@22 22.1.8 has an Intel bottle (--force-bottle: fail, never compile). rustup, when missing, comes from
+        # rustup.rs: the brew formula would pull llvm 23.
         timeout-minutes: 40
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -55,14 +58,21 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           set -euo pipefail
-          for f in llvm@22 rustup ninja; do
-            brew list --versions "$f" > /dev/null || { echo "$f is not on the image; refusing to install it (llvm 23 / source builds)"; exit 1; }
-          done
-          for f in bison flex glslang; do
+          llvm_before=$(brew list --versions llvm 2>/dev/null || true)
+          brew list --versions llvm@22 > /dev/null && echo "llvm@22 already installed" || brew install --force-bottle llvm@22
+          for f in ninja bison flex glslang; do
             brew list --versions "$f" > /dev/null && echo "$f already installed" || brew install "$f"
           done
+          if brew list --versions rustup > /dev/null 2>&1; then
+            echo "rustup already installed (brew)"
+          else
+            echo "rustup not installed: using rustup.rs"
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --no-modify-path
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
           # no llvm 23 may have come along
-          if brew list --versions llvm > /dev/null 2>&1; then echo "floating llvm got installed:"; brew list --versions llvm; exit 1; fi
+          llvm_after=$(brew list --versions llvm 2>/dev/null || true)
+          [ "$llvm_before" = "$llvm_after" ] || { echo "floating llvm changed: [$llvm_before] -> [$llvm_after]"; exit 1; }
 
       - name: Install Rust 1.98.0 and select Xcode
         run: |

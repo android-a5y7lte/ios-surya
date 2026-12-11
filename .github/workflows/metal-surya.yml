@@ -91,6 +91,16 @@ jobs:
           # Copied before the cache step, so they change its key.
           if compgen -G "$GITHUB_WORKSPACE/userland/m2v-surya/*.patch" > /dev/null; then cp "$GITHUB_WORKSPACE"/userland/m2v-surya/*.patch vayu/userland/metal2/bridge/patches/; else echo "no m2v-surya patches"; fi
           ls vayu/userland/metal2/bridge/patches
+          # The bridge's wrapper crate (written by build-m2v-bridge.sh into $METAL_WORK/m2v-bridge) has no lockfile of
+          # its own, so every cache miss resolved crates afresh: serde/serde_json/memchr/cc moved between the Dec 2
+          # cached bridge and later builds. Ours pins them and cargo runs --locked (a stale lock fails the build).
+          LOCK="$GITHUB_WORKSPACE/userland/m2v-surya/Cargo.lock"
+          test -f "$LOCK"
+          mkdir -p "$RUNNER_TEMP/metal-work/m2v-bridge"
+          cp "$LOCK" "$RUNNER_TEMP/metal-work/m2v-bridge/Cargo.lock"
+          sed -i '' 's/cargo +1\.98\.0 build --release/cargo +1.98.0 build --locked --release/' vayu/tools/build-m2v-bridge.sh
+          grep -q 'cargo +1.98.0 build --locked --release' vayu/tools/build-m2v-bridge.sh || { echo "could not add --locked to build-m2v-bridge.sh"; exit 1; }
+          shasum -a 256 "$LOCK"
 
       - name: Cache metal2vulkan Rust bridge
         id: m2v-cache
@@ -98,7 +108,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/metal-work/m2v-bridge/ios
-          key: m2v-bridge-ios-control-${{ runner.arch }}-${{ hashFiles('vayu/tools/build-m2v-bridge.sh', 'vayu/userland/metal2/bridge/**') }}
+          key: m2v-bridge-ios-locked-${{ runner.arch }}-${{ hashFiles('vayu/tools/build-m2v-bridge.sh', 'vayu/userland/metal2/bridge/**', 'userland/m2v-surya/Cargo.lock') }}
 
       - name: Build metal2vulkan bridge (Rust)
         if: (inputs.bundle || github.event_name == 'push') && steps.m2v-cache.outputs.cache-hit != 'true'
@@ -106,6 +116,9 @@ jobs:
           set -euo pipefail
           cd vayu
           METAL_WORK="$RUNNER_TEMP/metal-work" sh tools/build-m2v-bridge.sh ios
+          # what cargo compiled, kept in the run's log for the next comparison
+          grep -E "^\s+(Compiling|Locking|Adding|Updating)" "$RUNNER_TEMP/metal-work/m2v-bridge/build-ios.log" || true
+          cmp "$RUNNER_TEMP/metal-work/m2v-bridge/Cargo.lock" "$GITHUB_WORKSPACE/userland/m2v-surya/Cargo.lock"
 
       - name: Build HakiosMetal.bundle
         if: inputs.bundle || github.event_name == 'push'

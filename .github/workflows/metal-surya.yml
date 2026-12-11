@@ -46,12 +46,13 @@ jobs:
         # Homebrew builds no bottles for Intel macOS any more (since Sept 2026). `brew install ... llvm rustup` pulled
         # llvm 23.1.7_1 (rustup 1.29.3 depends on it) plus ~20 formulae from source and sat here until the 90 min limit
         # (runs 48813686681, 48839912967); --force-bottle (run 48866323161) fails on flex/glslang/rustup instead.
+        # glslang is installed separately below (checksum-pinned release): brew's cmake upgrade + spirv-tools took >40 min.
         # macos-15-intel hands out different images run to run: 20261207.0896.2 has llvm@22 22.1.8, ninja and rustup
         # 1.29.1 preinstalled (run 48866323161); 20260824.0482.1 (the earlier green runs, which poured llvm 22.1.8_2)
         # has not llvm@22 (run 48867627284). So: install only what is missing, upgrade nothing, never take llvm 23.
         # llvm@22 22.1.8 has an Intel bottle (--force-bottle: fail, never compile). rustup, when missing, comes from
         # rustup.rs: the brew formula would pull llvm 23.
-        timeout-minutes: 40
+        timeout-minutes: 25
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
@@ -60,7 +61,7 @@ jobs:
           set -euo pipefail
           llvm_before=$(brew list --versions llvm 2>/dev/null || true)
           brew list --versions llvm@22 > /dev/null && echo "llvm@22 already installed" || brew install --force-bottle llvm@22
-          for f in ninja bison flex glslang; do
+          for f in ninja bison flex; do
             brew list --versions "$f" > /dev/null && echo "$f already installed" || brew install "$f"
           done
           if brew list --versions rustup > /dev/null 2>&1; then
@@ -73,6 +74,23 @@ jobs:
           # no llvm 23 may have come along
           llvm_after=$(brew list --versions llvm 2>/dev/null || true)
           [ "$llvm_before" = "$llvm_after" ] || { echo "floating llvm changed: [$llvm_before] -> [$llvm_after]"; exit 1; }
+
+      - name: Install glslangValidator (Khronos 16.7.0 release, checksum-pinned)
+        # brew's glslang has no Intel bottle and drags a cmake upgrade (25 min) plus spirv-tools from source: run
+        # 48867883570 timed out in it. Only userland/turnip/build.sh uses it (vktest/v2test shaders). The release is a
+        # universal (x86_64+arm64) binary; same version brew would have given.
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          V=16.7.0
+          SHA=acda3719606175cb4617ef6b510ddf5048d46b9106c7c4482c377b176cb43972
+          D="$RUNNER_TEMP/glslang"
+          mkdir -p "$D"
+          curl -sSfL -o "$D/g.tgz" "https://github.com/KhronosGroup/glslang/releases/download/$V/glslang-$V-macos-universal-release.tar.gz"
+          echo "$SHA  $D/g.tgz" | shasum -a 256 -c -
+          tar -xzf "$D/g.tgz" -C "$D"
+          echo "$D/bin" >> "$GITHUB_PATH"
+          "$D/bin/glslangValidator" --version | head -2
 
       - name: Install Rust 1.98.0 and select Xcode
         run: |

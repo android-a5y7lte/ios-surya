@@ -98,7 +98,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/metal-work/m2v-bridge/ios
-          key: m2v-bridge-ios-${{ runner.arch }}-${{ hashFiles('vayu/tools/build-m2v-bridge.sh', 'vayu/userland/metal2/bridge/**') }}
+          key: m2v-bridge-ios-control-${{ runner.arch }}-${{ hashFiles('vayu/tools/build-m2v-bridge.sh', 'vayu/userland/metal2/bridge/**') }}
 
       - name: Build metal2vulkan bridge (Rust)
         if: (inputs.bundle || github.event_name == 'push') && steps.m2v-cache.outputs.cache-hit != 'true'

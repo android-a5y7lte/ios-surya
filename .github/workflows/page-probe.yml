@@ -1,0 +1,26 @@
+name: page-probe
+# Builds tools/pageprobe (tiny arm64 iOS test tool). Runs on push to this branch only; no kernel/Metal build.
+on:
+  push:
+    branches: [surya-page-probe]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build pageprobe for iPhoneOS arm64
+        run: |
+          set -euo pipefail
+          sw_vers; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-path
+          mkdir -p out
+          xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O1 -Wall -Wextra \
+            -o out/pageprobe tools/pageprobe/pageprobe.c
+          codesign -f -s - out/pageprobe
+          file out/pageprobe; codesign -dv out/pageprobe 2>&1 | head -5
+          (cd out && shasum -a 256 pageprobe | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pageprobe
+          path: out/pageprobe

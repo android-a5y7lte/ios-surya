@@ -42,13 +42,27 @@ jobs:
           ref: ${{ inputs.vayu_ref || 'a9a21fa25336eb3c3af58214fca383a70871d7c6' }}
           path: vayu
 
-      - name: Install brew formulae (LLVM pinned to 22)
-        # Floating `llvm` moved to 23.1.7_1, which has no Intel-macOS bottle: brew then compiles LLVM from source and
-        # the job sat in this step until the 90 min limit (runs 48813686681, 48839912967). Earlier runs poured
-        # llvm 22.1.8_2. llvm@22 (22.1.8) has an Intel bottle; --force-bottle fails at once instead of compiling.
-        timeout-minutes: 15
+      - name: Install missing brew formulae (nothing is upgraded)
+        # Homebrew builds no bottles for Intel macOS any more (since Sept 2026). `brew install ... llvm rustup` pulled
+        # llvm 23.1.7_1 (rustup 1.29.3 depends on it) plus ~20 formulae from source and sat here until the 90 min limit
+        # (runs 48813686681, 48839912967); --force-bottle (run 48866323161) fails on flex/glslang/rustup instead.
+        # The image already has llvm@22 22.1.8 (what the stable bundle was built with), ninja and rustup 1.29.1, and
+        # Rust 1.98.0 comes from rustup itself, so install only what is missing, upgrade nothing, never take llvm 23.
+        timeout-minutes: 40
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install --force-bottle bison flex ninja glslang llvm@22 rustup
+          set -euo pipefail
+          for f in llvm@22 rustup ninja; do
+            brew list --versions "$f" > /dev/null || { echo "$f is not on the image; refusing to install it (llvm 23 / source builds)"; exit 1; }
+          done
+          for f in bison flex glslang; do
+            brew list --versions "$f" > /dev/null && echo "$f already installed" || brew install "$f"
+          done
+          # no llvm 23 may have come along
+          if brew list --versions llvm > /dev/null 2>&1; then echo "floating llvm got installed:"; brew list --versions llvm; exit 1; fi
 
       - name: Install Rust 1.98.0 and select Xcode
         run: |

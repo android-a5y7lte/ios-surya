@@ -105,6 +105,22 @@ run; 4 stock patches are for other releases). On top, sunfish `ios-sunfish` 12fd
   `/fw/tftp/wlanmdsp.mbn` (+ carrier mbn configs), `/fw/wlan/bdf_j20g.bin`, `/fw/rmtfs/{modemst1,modemst2,fsg,fsc}.img`,
   optional `/fw/wlan/net.conf` (SSID line, then the PMK as 64 hex digits).
 
+
+### CI result and firmware (2026-12-13, parked for the night)
+- CI run 49033848733 (877a637) passed; the log has "Applying patch" for 0203, 0204 and 0205 (only skips: 4 stock
+  patches for other releases; one "blank line at EOF" whitespace warning from 0204).
+- Kernel: `xnu/out-wifi/kernel.development.sweet` in the main checkout (untracked), SHA256
+  `3bb49a4a21fb04e1143992897f1dd7b29a051ad00aa730072768b03851420a47`. Not packed into an image, not booted.
+- **Firmware pulled by the owner**: `~/ios-surya/fw-pull/` (`modem/`, `tftp/`, `wlan/`, `rmtfs/`, `audio-adsp/`,
+  `MANIFEST.sha256`; manifest not verified yet). Private: listed in `.git/info/exclude`, never commit it.
+  The files 0204/0205 name are there: `modem/modem.mdt`, `tftp/wlanmdsp.mbn`, `wlan/bdf_j20g.bin`, the four
+  `rmtfs/*.img`. Nothing copied to the phone yet. `audio-adsp/` is for the audio track.
+- Board data: use `bdf_j20g.bin` first (what 0205 loads). Basis: surya is J20 and mainline ath10k uses that file
+  (per yavuz); **no successful scan with it is recorded** (sunfish used its own `bdwlan-sunfish.bin`).
+  `bdf_j20i.bin` (karna) is the fallback.
+- Next session: verify the manifest, check `modem.mdt`'s span fits 132 MB, look at `fsg.img` being 10 MB (sunfish's
+  comments assume 2 MB; its write overlay is capped at 2 MB), then `mpss=1 mpss_step=1`.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

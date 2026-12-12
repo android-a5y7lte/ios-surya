@@ -22,6 +22,23 @@ sudo ip addr replace 192.168.7.1/24 dev "$ifname"
 sudo ip link set "$ifname" up
 echo "$ifname up: 192.168.7.1 <-> phone 192.168.7.2; live log on udp/5140" >&2
 
+# NetworkManager can still grab a freshly enumerated interface for DHCP and drop the address, and a phone reboot
+# makes a new interface: put the address back whenever it is missing, for as long as this script runs.
+keep_address() {
+	while sleep 1; do
+		ip link show "$ifname" >/dev/null 2>&1 || continue
+		ip -4 addr show dev "$ifname" | grep -q '192\.168\.7\.1/' && continue
+		nmcli dev set "$ifname" managed no 2>/dev/null || true
+		sudo -n ip addr replace 192.168.7.1/24 dev "$ifname" 2>/dev/null || true
+		sudo -n ip link set "$ifname" up 2>/dev/null || true
+		echo "$ifname: address was missing, set again" >&2
+	done
+}
+keep_address &
+keeper=$!
+trap 'kill "$keeper" 2>/dev/null || true' EXIT
+trap 'exit 130' INT TERM
+
 listen_udp() {
 	port=5140
 	if command -v socat >/dev/null 2>&1; then

@@ -13,6 +13,65 @@ reference. **This file is the handoff for the surya port.**
 | Panel | **Huaxing** variant (confirmed by the owner while testing postmarketOS) |
 | Dev PC | Linux Mint |
 
+## Handoff 2026-12-13: WiFi reference study (branch `surya-wifi`); nothing patched yet
+
+Read-only study. No code changed, phone not touched. Claims about other ports are theirs, not tested here.
+
+### Where the reference code is
+- **Use `lopro104/hakios_kernel_google_sunfish`, branch `ios-sunfish` (12fd53b)**: WiFi as XNU patches 0130-0185,
+  `bsd/dev/sweet_mpss.c` + `sweet_wlan_util.c` + `sweet_rpmh.c`, `iokit/Kernel/arm/SweetWiFi.cpp`. xnu-8796; 84 patch
+  files are byte-identical to ours (same names, up to 0081). Pixel 4a, started by ABL, iOS 16.5: scan, join from
+  Settings, DHCP, traffic. **Apply to our tree not tried yet.**
+- Branch `sunfish-27` (c574dca) has the same chain as `drivers/board/sm7150_mpss.c` (Darwin 27). Its
+  `drivers/board/wifi.c` and `wlfw.c` are for a **different radio (WCN6750, ath11k)**: not our chip.
+- `yavuzhanozyer/hakios-xnu-kernel` (surya, main ae9af13; WiFi also on `ccr-2bcb1e3b-mgqaxl` 7699414a).
+- `Jagaimozito/ios-vayu` `xnu/vayu/patches/0016` (Apple80211 AUTH_TYPE case 2, RSN_IE case 46). The iOS 16 sunfish
+  patches answer AUTH_TYPE (0171) but no RSN_IE match was found in 0170-0185: likely worth adding.
+
+### Bring-up chain (sunfish)
+1. **Firmware on the iOS root** (from the phone itself, never in git):
+   `/fw/modem/modem.mdt, modem.bNN` (modem partition `image/`); `/fw/rmtfs/{modemst1,modemst2,fsg,fsc}.img`
+   (copies; per-device radio data); `/fw/tftp/wlanmdsp.mbn` (+ carrier mbn configs); board data under `/fw/wlan/`;
+   optional `/fw/wlan/net.conf` (SSID + PMK).
+2. **Power**: RPMh ARC votes `cx.lvl`, `mss.lvl`; crypto and DDR votes (0131). Radio rails ldoa9 640, ldoc1 1800,
+   ldoc2 1304, ldoc10/ldoc11 3312 mV + rfclka2 (0147); AOP `qdss` clock.
+3. **Modem loader (TrustZone PAS, id 4)**: SHUTDOWN, INIT_IMAGE(mdt), MEM_SETUP, copy segments, share rmtfs memory
+   with the modem (SCM MP 0xc/0x16), AOP `load_state modem on`, AUTH_AND_RESET.
+4. **Transport**: SMEM 0x86000000, SMP2P (items 435/428), GLINK over SMEM, channel IPCRTR, QRTR.
+5. **Services the host must provide**: rmtfs (writes kept in RAM), TFTP (port 4096), service locator (64).
+   The modem then loads `wlanmdsp.mbn` and the WLAN firmware service (WLFW, 69) appears.
+6. **WLFW (QMI)**: indications, host capability, MSA info, assign MSA memory, MSA ready, capability, board data in
+   6144-byte pieces, calibration report, wait "FW ready", CE/service/shadow config, mode mission.
+7. **Host driver, in kernel** (ath10k snoc equivalent): registers 0x18800000; SMMU streams 0x240/0x241 through a
+   translating identity bank; copy engines, HTC, WMI-TLV, HTT; 16 MB contiguous pool taken 2 s into boot; WPA2
+   handshake in kernel; `en0` + IO80211 parent; Apple80211 ioctls; DHCP by configd.
+
+### What must change for surya
+| Item | sunfish | surya |
+| --- | --- | --- |
+| Modem region | 0x8b000000, 152 MB | 0x8b000000, **132 MB** (check our image's span fits) |
+| rmtfs buffer (2 MB) | fixed 0xfde01000 | DT: no fixed address; yavuz uses 0x93900000 (CDSP region, unused) |
+| WLAN MSA | 0x98d00000, 2 MB | **0x97500000**, DT asks 1 MB (region 1.5 MB) |
+| TrustZone buffers | `kmem_alloc` pages | TZ rejected a PAS buffer above 4 GB here (patch 0129): use low-bank memory |
+| Board data | bdwlan-sunfish.bin | `bdf_j20g.bin` (yavuz: reference `bdwlan.*` hears nothing) |
+| Rails | as above | same values (yavuz, surya) |
+
+### State of the existing surya port (yavuz)
+Further than our 12-08/12-11 notes said: modem up, WLFW complete (chip id 0x30214, WLAN.HL.3.2.2-00650), HTC, WMI
+SERVICE READY, and a scan that ran but received no frames with the reference board data. `bdf_j20g.bin` was made the
+first choice on 11-12; no result with it is recorded. It passes the SMMU untranslated; sunfish translates.
+Its pull script and SERVICE READY work are useful; the sunfish patch stack is the better base for us.
+
+### Proposed order
+1. Get the firmware files onto the PC, read-only (`~/surya-backup` has modemst1/2, fsg, fsc; **no modem partition
+   image, no wlanmdsp.mbn or bdf_j20g.bin located yet**). Never read raw devices from iOS.
+2. Dry-run the sunfish WiFi patches on a scratch tree of our series; list conflicts.
+3. Port with a boot-arg stage limit, adapting the table above. One RAM boot per gate: modem authenticated,
+   then GLINK/QRTR up, then WLFW "FW ready", then scan, then join.
+
+Read in full: `wlfw.c` (27-branch), and in `sm7150_mpss.c` the modem start, run loop, WLFW exchange and SMMU parts.
+Only skimmed: the data path, station join and Apple80211 code; the iOS 16 patches by name, file list and excerpts.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

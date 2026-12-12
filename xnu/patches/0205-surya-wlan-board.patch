@@ -1,0 +1,272 @@
+From: surya port <noreply@anthropic.com>
+Subject: [PATCH] surya: Wi-Fi addresses, TrustZone buffers, radio order, TCS, RSN_IE (0205)
+
+surya's modem, rmtfs, MSA and TrustZone memory; bdf_j20g.bin; no mission mode without wlanprobe, and rails and SMMU
+before it; the 16 MB pool taken early; mpss_step=1 stops before the modem starts; TCS 0 left to the GPU driver;
+APPLE80211 RSN_IE (after Jagaimozito/ios-vayu 0016). Not run on the phone.
+
+---
+diff --git a/bsd/dev/sweet_mpss.c b/bsd/dev/sweet_mpss.c
+index 93649d9..6f3eb29 100644
+--- a/bsd/dev/sweet_mpss.c
++++ b/bsd/dev/sweet_mpss.c
+@@ -61,9 +61,9 @@ extern uint64_t kvtophys(vm_offset_t va);
+ extern kern_return_t thread_terminate(thread_t);
+ void sweet_mpss_init(void);
+ 
+-/* sm7150-google-sunfish.dts: mpss_mem */
++/* surya device tree: modem_region@8b000000 (132 MB) */
+ #define MPSS_MEMORY             0x8b000000ull
+-#define MPSS_MEMORY_SIZE        0x9800000u
++#define MPSS_MEMORY_SIZE        0x8400000u
+ #define PAS_MODEM               4
+ #define WIMG_WCOMB              0x6u    /* VM_WIMG_WCOMB: not cacheable | coherent (osfmk/arm/memory_types.h) */
+ #define FW_DIRECTORY            "/fw/modem/"
+@@ -303,8 +303,44 @@ loadable(const struct elf32_phdr *segment)
+  * error) unless it is shared with the modem's VMID. As Linux does (rmtfs_mem.c: qcom,vmid =
+  * MSS_MSA; qcom_scm.c qcom_scm_assign_mem()): owned by HLOS only -> HLOS and MSS_MSA, read/write.
+  */
+-#define RMTFS_ASSIGN_PHYS       0xfde01000ull
+-#define RMTFS_ASSIGN_SIZE       0x600000ull
++#define RMTFS_ASSIGN_PHYS       0x93900000ull         /* surya: cdsp_regions, the compute DSP is not started */
++#define RMTFS_ASSIGN_SIZE       0x200000ull           /* surya: qcom,rmtfs_sharedmem, 2 MB */
++
++/*
++ * surya: XNU's own pages are all above 4 GiB, and TrustZone refused a PAS metadata buffer there (patch 0129).
++ * What it is given a pointer to goes into a piece of the unused compute DSP's memory, after the rmtfs buffer.
++ */
++#define TZ_BUF_PHYS             0x93b00000ull
++#define TZ_BUF_SIZE             0x20000u
++#define TZ_ASSIGN_OFF           0x0u
++#define TZ_MDT_OFF              0x4000u
++
++static volatile uint8_t *g_tz_buf;
++
++/* whole aligned words only: the source is padded by its owner to a multiple of 4 */
++static bool
++tz_buf_put(uint32_t offset, const void *from, size_t n)
++{
++	const uint32_t *in = from;
++	volatile uint32_t *out;
++
++	n = (n + 3) & ~(size_t)3;
++	if (offset + n > TZ_BUF_SIZE) {
++		return false;
++	}
++	if (g_tz_buf == NULL) {
++		g_tz_buf = (volatile uint8_t *)ml_io_map_unmappable(TZ_BUF_PHYS, TZ_BUF_SIZE, WIMG_WCOMB);
++		if (g_tz_buf == NULL) {
++			return false;
++		}
++	}
++	out = (volatile uint32_t *)(g_tz_buf + offset);
++	for (size_t i = 0; i < n / 4; i++) {
++		out[i] = in[i];
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++	return true;
++}
+ 
+ static bool
+ mpss_assign_rmtfs(void)
+@@ -318,7 +354,7 @@ mpss_assign_rmtfs(void)
+ 		return false;
+ 	}
+ 	p = (uint8_t *)page;
+-	phys = kvtophys(page);
++	phys = TZ_BUF_PHYS + TZ_ASSIGN_OFF;
+ 	/* +0: the source VM list; +64: the memory (address, size); +128: the new owners; +256: arguments 4 to 7 */
+ 	*(uint32_t *)(p + 0) = VMID_HLOS;
+ 	*(uint64_t *)(p + 64) = RMTFS_ASSIGN_PHYS;
+@@ -332,10 +368,9 @@ mpss_assign_rmtfs(void)
+ 	*(uint64_t *)(p + 264) = phys + 128;    /* new owners */
+ 	*(uint64_t *)(p + 272) = 48;            /* their size: 2 x 24 */
+ 	*(uint64_t *)(p + 280) = 0;
+-	for (int o = 0; o < 512; o += 64) {
+-		__asm__ volatile ("dc civac, %0" : : "r" (p + o) : "memory");
++	if (!tz_buf_put(TZ_ASSIGN_OFF, p, 512)) {
++		return false;
+ 	}
+-	__asm__ volatile ("dsb sy" ::: "memory");
+ 	scm_fifth = phys + 256;
+ 	result = scm("to share the rmtfs memory with the modem", SCM_64 | SCM_SIP | SCM_MP_ASSIGN, SCM_ARGS_ASSIGN,
+ 	    phys + 64, 16, phys, &answer);        /* the (address, size) record and its size; the source list */
+@@ -420,9 +455,12 @@ mpss_start(void)
+ 	/* A modem image left by an earlier boot is given up first. */
+ 	(void)scm("to give up a modem image it may hold", SCM_64 | SCM_SIP | SCM_PAS_SHUTDOWN, SCM_ONE_VALUE, PAS_MODEM, 0, 0,
+ 	    &answer);
+-	memcpy((void *)(page + 2 * PAGE_SIZE), mdt, (size_t)mdt_size);
++	if (!tz_buf_put(TZ_MDT_OFF, mdt, (size_t)mdt_size)) {
++		printf("SWEET MPSS: the modem's header does not fit the low buffer\n");
++		return false;
++	}
+ 	if (scm("to take the modem's header", SCM_64 | SCM_SIP | SCM_PAS_INIT_IMAGE, SCM_VALUE_AND_BUFFER, PAS_MODEM,
+-	    kvtophys(page + 2 * PAGE_SIZE), 0, &answer) != 0 || answer != 0) {
++	    TZ_BUF_PHYS + TZ_MDT_OFF, 0, &answer) != 0 || answer != 0) {
+ 		printf("SWEET MPSS: TrustZone does not take the modem's header (%#llx)\n", answer);
+ 		return false;
+ 	}
+@@ -469,6 +507,14 @@ mpss_start(void)
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	note("[%u segments copied, first word after %#llx]", loaded, mpss_first_word());
+ 	printf("SWEET MPSS: rmtfs memory shared with the modem: %s\n", mpss_assign_rmtfs() ? "yes" : "NO");
++	{
++		uint32_t step = 0;
++
++		if (PE_parse_boot_argn("mpss_step", &step, sizeof(step)) && step == 1) {
++			printf("SWEET MPSS: mpss_step=1: image in place, the modem is NOT started\n");
++			return false;
++		}
++	}
+ 	if (scm("to authenticate the modem and start it", SCM_64 | SCM_SIP | SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_MODEM,
+ 	    0, 0, &answer) != 0 || answer != 0) {
+ 		printf("SWEET MPSS: TrustZone does not authenticate/start the modem (%#llx)\n", answer);
+@@ -1002,8 +1048,8 @@ sweet_glink_send_data(struct sweet_glink_state *gl, struct sweet_glink_channel *
+ #define RMTFS_QMI_ALLOC_BUFF    4
+ #define RMTFS_QMI_GET_DEV_ERROR 5
+ 
+-#define RMTFS_BUFF_PHYS         0xfde01000ull
+-#define RMTFS_BUFF_SIZE         0x600000ull
++#define RMTFS_BUFF_PHYS         RMTFS_ASSIGN_PHYS
++#define RMTFS_BUFF_SIZE         RMTFS_ASSIGN_SIZE
+ 
+ struct qmi_hdr {
+ 	uint8_t type;
+@@ -2276,11 +2322,11 @@ sweet_servreg_loc_handle(struct sweet_glink_channel *ch, const struct qrtr_hdr_v
+  */
+ #define WLFW_SERVICE            69
+ #define WLFW_CLIENT_PORT        100
+-#define WLFW_MSA_ADDR           0x98d00000ull
+-#define WLFW_MSA_SIZE           0x200000u
++#define WLFW_MSA_ADDR           0x97500000ull         /* surya: wlan_msa_region */
++#define WLFW_MSA_SIZE           0x100000u             /* surya: qcom,wlan-msa-memory */
+ #define WLFW_CLIENT_ID          0x4b4e454cu
+-#define WLFW_BDF_PATH           "/fw/wlan/bdwlan-sunfish.bin"
+-#define WLFW_BDF_MAX            32768u
++#define WLFW_BDF_PATH           "/fw/wlan/bdf_j20g.bin"
++#define WLFW_BDF_MAX            65536u
+ #define WLFW_CHUNK              6144u
+ #define WLFW_OUT_MAX            6400u
+ #define VMID_WLAN               0x18u
+@@ -5055,6 +5101,33 @@ ew_a80211(bool set, struct sweet_a80211req *rq)
+ 		}
+ 		break;
+ 	}
++	case 46: {                                              /* RSN_IE: {version, len, ie[257]}: the joined network's element 48 */
++		struct {
++			uint32_t version;
++			uint16_t len;
++			uint8_t ie[257];
++		} out;                                          /* (the layout: Jagaimozito/ios-vayu, patch 0016) */
++
++		if (set || !up) {
++			break;
++		}
++		bzero(&out, sizeof(out));
++		out.version = 1;
++		BSS_LOCK();
++		int cur = ew_find_cur();
++
++		if (cur >= 0) {
++			const uint8_t *ie = swu_ie_find(wp.bss[cur].ie, wp.bss[cur].ie_len, 48);
++
++			if (ie != NULL) {
++				out.len = (uint16_t)(2 + ie[1]);
++				memcpy(out.ie, ie, out.len);
++			}
++		}
++		BSS_UNLOCK();
++		err = out.len != 0 ? ew_a80211_out(rq, &out, sizeof(out)) : ENXIO;
++		break;
++	}
+ 	case 4: {                                               /* CHANNEL: {version, {version, channel, flags}} */
+ 		uint32_t out[4] = { 1, 1, up ? ew_a80211_channel(jn.mhz) : 0, up ? ew_a80211_chflags(jn.mhz) : 0 };
+ 
+@@ -6549,7 +6622,7 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
+ 		return false;
+ 	}
+ 	p = (uint8_t *)page;
+-	phys = kvtophys(page);
++	phys = TZ_BUF_PHYS + TZ_ASSIGN_OFF;
+ 	*(uint32_t *)(p + 0) = VMID_HLOS;
+ 	*(uint64_t *)(p + 64) = addr;
+ 	*(uint64_t *)(p + 72) = size;
+@@ -6561,10 +6634,9 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
+ 	*(uint64_t *)(p + 264) = phys + 128;
+ 	*(uint64_t *)(p + 272) = 24 * n;
+ 	*(uint64_t *)(p + 280) = 0;
+-	for (int o = 0; o < 512; o += 64) {
+-		__asm__ volatile ("dc civac, %0" : : "r" (p + o) : "memory");
++	if (!tz_buf_put(TZ_ASSIGN_OFF, p, 512)) {
++		return false;
+ 	}
+-	__asm__ volatile ("dsb sy" ::: "memory");
+ 	scm_fifth = phys + 256;
+ 	result = scm("to share the WLAN memory", SCM_64 | SCM_SIP | SCM_MP_ASSIGN, SCM_ARGS_ASSIGN, phys + 64, 16, phys, &answer);
+ 	ev("WLFW assign_mem %#llx +%#llx (%s): %d", addr, size, secure ? "secure" : "shared", result);
+@@ -6679,9 +6751,27 @@ wlfw_send_cfg(void)
+ 	wlfw_queue(at);
+ }
+ 
++static void wlan_rails_on(void);
++static bool wlfw_smmu_identity(uint32_t sid);
++
+ static void
+ wlfw_send_mode(void)
+ {
++	/*
++	 * surya (yavuzhanozyer's port, 3 November 2026): "mission" with no SMMU match for stream 0x240 stalled the phone
++	 * within seconds. So: no wlanprobe, no mission mode; with it, rails and SMMU first.
++	 */
++	if (g_wlan_probe == 0) {
++		printf("SWEET WLFW: wlanprobe not set: stopping before mission mode, the radio stays off\n");
++		g_wlfw.state = WL_DONE;
++		return;
++	}
++	wlan_rails_on();
++	if (!wlfw_smmu_identity(0x240) || !wlfw_smmu_identity(0x241)) {
++		printf("SWEET WLFW: SMMU not set up: NOT sending mission mode\n");
++		g_wlfw.state = WL_FAILED;
++		return;
++	}
+ 	uint32_t at = wlfw_begin(WLFW_WLAN_MODE), mode = 0;     /* QMI_WLFW_MISSION_V01 */
+ 	uint8_t hw_debug = 0;
+ 
+@@ -7507,6 +7597,16 @@ sweet_mpss_init(void)
+ 	started = true;
+ 	PE_parse_boot_argn("wlanprobe", &g_wlan_probe, sizeof(g_wlan_probe));
+ 	PE_parse_boot_argn("wlannoht", &swu_no_ht, sizeof(swu_no_ht));
++	if (g_wlan_probe >= 6) {
++		vm_offset_t mem = 0;
++
++		if (kmem_alloc_contig(kernel_map, &mem, WP_POOL, PAGE_MASK, 0, 0, KMA_DATA | KMA_ZERO | KMA_PERMANENT,
++		    VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
++			wp.pool = (uint8_t *)mem;
++			wp.pa = kvtophys(mem);
++			printf("SWEET MPSS: %u MB for the Wi-Fi kept at pa %#llx\n", WP_POOL >> 20, wp.pa);
++		}
++	}
+ 	if (kernel_thread_start_priority(mpss_thread, NULL, SWEET_WLAN_PRI, &thread) == KERN_SUCCESS) {
+ 		thread_deallocate(thread);
+ 	} else {
+diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
+index c8bc1ee..9dfc3f3 100644
+--- a/bsd/dev/sweet_rpmh.c
++++ b/bsd/dev/sweet_rpmh.c
+@@ -32,6 +32,7 @@ int sweet_rpmh_arc_votes(const char *const *res, const uint32_t *level, unsigned
+ #define RH_TCS_SIZE     0x3000u
+ #define RH_DICT_PA      0x0c3f000cu
+ #define RH_DRV          2u
++#define RH_GPU_TCS      0u       /* SweetGPU.cpp writes its bandwidth vote there, without this file's lock */
+ #define RH_ACTIVE_N     2u       /* DT order: ACTIVE 2, SLEEP 3, WAKE 3 */
+ #define RH_NORMAL_N     8u       /* hidden CONTROL TCS is not in this bank */
+ #define RH_TCS_STRIDE   0x2a0u
+@@ -260,7 +261,7 @@ rh_send(const uint32_t *addresses, const uint32_t *values, unsigned n, const cha
+ 				}
+ 			}
+ 		}
+-		if (chosen < 0 && rh_free(t)) {
++		if (chosen < 0 && t != RH_GPU_TCS && rh_free(t)) {
+ 			chosen = (int)t;
+ 		}
+ 	}

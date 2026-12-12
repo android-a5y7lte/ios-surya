@@ -1,0 +1,398 @@
+From: surya port <noreply@anthropic.com>
+Subject: [PATCH] surya: RPMh rail, clock and bandwidth votes for the modem and Wi-Fi (0203)
+
+The bsd/dev/sweet_rpmh.c parts of lopro104/hakios_kernel_google_sunfish, branch ios-sunfish (12fd53b),
+patches 0087, 0107, 0131 and 0147. The existing L11C vote sends the same three commands.
+
+---
+diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
+index 4da50d8..c8bc1ee 100644
+--- a/bsd/dev/sweet_rpmh.c
++++ b/bsd/dev/sweet_rpmh.c
+@@ -2,6 +2,13 @@
+  * SWEET PM6150L L11C bring-up; see report.md for DT and source evidence.
+  * Sole XNU apps-DRV owner, called from thread context with deep idle disabled.
+  * No sleep/wake programming, SPMI writes, GIC handler, or timeout recovery.
++ *
++ * Also the memory's bandwidth vote (sweet_rpmh_ddr_vote, sunfish, boot-arg ddr): as HackiOS
++ * (OOSEX GANG, hk_cpufreq.c ddr_raise(), "metal" branch, APSL 2.0), the most bandwidth there is on
++ * the bus clock managers of the memory controller (MC0) and of the shared hub in front of it (SH0),
++ * and the memory kept on for the application processor (ACV bit 3), as Linux's interconnect driver
++ * votes for a busy GPU (icc-bcm-voter.c: commit, valid, 14-bit average and peak). The BCM takes the
++ * highest of its levels the vote reaches. The same ACTIVE TCS sender as the L11C vote.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+@@ -12,6 +19,12 @@
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ int sweet_rpmh_vreg_enable(const char *res, unsigned mv);
++int sweet_rpmh_vreg_set(const char *res, unsigned mv);
++int sweet_rpmh_vreg_off(const char *res);
++int sweet_rpmh_rfclk_enable(const char *res);
++int sweet_rpmh_ddr_vote(uint32_t vote, bool send);
++int sweet_rpmh_crypto_vote(uint32_t vote);
++int sweet_rpmh_arc_votes(const char *const *res, const uint32_t *level, unsigned n);
+ 
+ /* Live downstream DT has two positional reg entries, no reg-names. */
+ #define RH_RSC_PA       0x18220000u
+@@ -43,7 +56,9 @@ int sweet_rpmh_vreg_enable(const char *res, unsigned mv);
+ #define RH_DB_HEADER    144u
+ #define RH_DB_ENTRY     24u
+ #define RH_DB_MAX       0x100000u /* policy bound, not a DT size */
++#define RH_ARC          3u
+ #define RH_VRM          4u
++#define RH_BCM          5u
+ #define RH_TIMEOUT_US   100000u
+ 
+ static vm_offset_t rh_rsc, rh_tcs, rh_dict, rh_db;
+@@ -159,7 +174,7 @@ rh_map(void)
+ }
+ 
+ static int
+-rh_lookup(const char *res, uint32_t *address)
++rh_lookup(const char *res, unsigned type, uint32_t *address)
+ {
+ 	uint32_t key[2] = {0, 0};
+ 	for (unsigned i = 0; i < 8 && res[i]; ++i) {
+@@ -186,9 +201,9 @@ rh_lookup(const char *res, uint32_t *address)
+ 				continue;
+ 			}
+ 			uint32_t addr = rh_read(rh_db, e + 16);
+-			if (slave != RH_VRM || (addr >> 16) != RH_VRM || (addr & 15u) ||
++			if (slave != type || (addr >> 16) != type || (addr & (type == RH_VRM ? 15u : 3u)) ||
+ 			    !rh_range(aux + rh_db16(e + 22), rh_db16(e + 20))) {
+-				printf("SWEET RPMH: invalid VRM entry for %s\n", res);
++				printf("SWEET RPMH: invalid %s entry for %s\n", type == RH_VRM ? "VRM" : "BCM", res);
+ 				return EINVAL;
+ 			}
+ 			*address = addr;
+@@ -218,10 +233,15 @@ rh_free(unsigned t)
+ 	    !(rh_read(rh_tcs, RH_IRQ_STATUS) & (1u << t));
+ }
+ 
++/* Up to rh_ncpt writes with response through one free ACTIVE TCS; waits for RPMh to complete them. */
+ static int
+-rh_send(uint32_t address, unsigned mv)
++rh_send(const uint32_t *addresses, const uint32_t *values, unsigned n, const char *what)
+ {
+ 	int chosen = -1;
++
++	if (n == 0 || n > rh_ncpt || n > 3) {
++		return EINVAL;
++	}
+ 	for (unsigned t = 0; t < RH_ACTIVE_N; ++t) {
+ 		uint32_t b = t * RH_TCS_STRIDE;
+ 		uint32_t enabled = rh_read(rh_tcs, b + RH_ENABLE);
+@@ -232,10 +252,12 @@ rh_send(uint32_t address, unsigned mv)
+ 			return EIO;
+ 		}
+ 		for (unsigned c = 0; c < rh_ncpt; ++c) {
+-			if ((enabled & (1u << c)) &&
+-			    (rh_read(rh_tcs, b + RH_ADDR + c * RH_CMD_STRIDE) & ~15u) == address) {
+-				printf("SWEET RPMH: conflicting inherited L11C request in TCS%u\n", t);
+-				return EBUSY;
++			for (unsigned k = 0; k < n; ++k) {
++				if ((enabled & (1u << c)) &&
++				    (rh_read(rh_tcs, b + RH_ADDR + c * RH_CMD_STRIDE) & ~3u) == (addresses[k] & ~3u)) {
++					printf("SWEET RPMH: conflicting inherited %s request in TCS%u\n", what, t);
++					return EBUSY;
++				}
+ 			}
+ 		}
+ 		if (chosen < 0 && rh_free(t)) {
+@@ -266,19 +288,18 @@ rh_send(uint32_t address, unsigned mv)
+ 	}
+ 	/* From here an uncertain write/timeout quarantines our slot for this boot. */
+ 	rh_poisoned = true;
+-	/* HPM (raw 7) is supported by this PMIC5 LDO; enable comes last. */
+-	const uint32_t offsets[3] = {0, 8, 4};
+-	const uint32_t values[3] = {mv, 7, 1};
+-	printf("SWEET RPMH: TCS%u ACTIVE %u mV mode=7 enable=1 irq-enable=%#x\n", t, mv, irq_en);
+-	for (unsigned c = 0; c < 3; ++c) {
++	uint32_t mask = (1u << n) - 1u;
++	printf("SWEET RPMH: TCS%u ACTIVE %s: %u commands, irq-enable=%#x\n", t, what, n, irq_en);
++	for (unsigned c = 0; c < n; ++c) {
+ 		uint32_t cmd = b + c * RH_CMD_STRIDE;
++		printf("SWEET RPMH:   addr=%#x data=%#x\n", addresses[c], values[c]);
+ 		if (!rh_sync(cmd + RH_MSGID, RH_WRITE_ACK) ||
+-		    !rh_sync(cmd + RH_ADDR, address + offsets[c]) ||
++		    !rh_sync(cmd + RH_ADDR, addresses[c]) ||
+ 		    !rh_sync(cmd + RH_DATA, values[c])) {
+ 			return EIO;
+ 		}
+ 	}
+-	if (!rh_sync(b + RH_WAIT, 7) || !rh_sync(b + RH_ENABLE, 7) ||
++	if (!rh_sync(b + RH_WAIT, mask) || !rh_sync(b + RH_ENABLE, mask) ||
+ 	    !rh_sync(b + RH_CONTROL, 0) || !rh_sync(b + RH_CONTROL, RH_AMC_EN)) {
+ 		return EIO;
+ 	}
+@@ -289,7 +310,7 @@ rh_send(uint32_t address, unsigned mv)
+ 		irq = rh_read(rh_tcs, RH_IRQ_STATUS);
+ 		idle = rh_read(rh_tcs, b + RH_STATUS);
+ 		bool complete = true;
+-		for (unsigned c = 0; c < 3; ++c) {
++		for (unsigned c = 0; c < n; ++c) {
+ 			status[c] = rh_read(rh_tcs, b + RH_CMD_STATUS + c * RH_CMD_STRIDE);
+ 			complete &= status[c] != 0xffffffffu &&
+ 			    (status[c] & (RH_ISSUED | RH_COMPLETE)) == (RH_ISSUED | RH_COMPLETE);
+@@ -320,7 +341,7 @@ rh_send(uint32_t address, unsigned mv)
+ 		return EIO;
+ 	}
+ 	rh_poisoned = false;
+-	printf("SWEET RPMH: L11C ACTIVE vote complete (rail voltage requires hardware verification)\n");
++	printf("SWEET RPMH: %s ACTIVE vote complete\n", what);
+ 	return 0;
+ }
+ 
+@@ -343,10 +364,13 @@ sweet_rpmh_vreg_enable(const char *res, unsigned mv)
+ 	}
+ 	error = rh_map();
+ 	if (!error) {
+-		error = rh_lookup(res, &address);
++		error = rh_lookup(res, RH_VRM, &address);
+ 	}
+ 	if (!error) {
+-		error = rh_send(address, mv);
++		/* HPM (raw 7) is supported by this PMIC5 LDO; enable comes last. */
++		const uint32_t addresses[3] = {address, address + 8, address + 4};
++		const uint32_t values[3] = {mv, 7, 1};
++		error = rh_send(addresses, values, 3, "L11C");
+ 	}
+ out:
+ 	if (error) {
+@@ -355,4 +379,234 @@ out:
+ 	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
+ 	return error;
+ }
++
++/*
++ * The same PMIC5 LDO vote for any LDO (the WCN3990's rails: Wi-Fi died after a minute or two without the host
++ * owning them): voltage, HPM, enable. Names are cmd-db's ("ldoc1", "ldoc2", "ldoc10", "ldoc11", ...).
++ */
++int
++sweet_rpmh_vreg_set(const char *res, unsigned mv)
++{
++	int error = EIO;
++	uint32_t address = 0;
++
++	if (!res || strncmp(res, "ldo", 3) || mv < 500 || mv > 3400) {
++		return EINVAL;
++	}
++	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
++		return EBUSY;
++	}
++	if (rh_poisoned) {
++		goto out;
++	}
++	error = rh_map();
++	if (!error) {
++		error = rh_lookup(res, RH_VRM, &address);
++	}
++	if (!error) {
++		const uint32_t addresses[3] = {address, address + 8, address + 4};
++		const uint32_t values[3] = {mv, 7, 1};
++
++		error = rh_send(addresses, values, 3, res);
++	}
++out:
++	printf("SWEET RPMH: %s %u mV: %s (errno %d)\n", res, mv, error ? "FAILED" : "on", error);
++	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
++	return error;
++}
++
++/* the opposite: just the enable word at +4 set to 0 (the WCN3990's rails are power cycled before a modem restart) */
++int
++sweet_rpmh_vreg_off(const char *res)
++{
++	int error = EIO;
++	uint32_t address = 0;
++
++	if (!res || strncmp(res, "ldo", 3)) {
++		return EINVAL;
++	}
++	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
++		return EBUSY;
++	}
++	if (rh_poisoned) {
++		goto out;
++	}
++	error = rh_map();
++	if (!error) {
++		error = rh_lookup(res, RH_VRM, &address);
++	}
++	if (!error) {
++		const uint32_t addresses[1] = {address + 4};
++		const uint32_t values[1] = {0};
++
++		error = rh_send(addresses, values, 1, res);
++	}
++out:
++	printf("SWEET RPMH: %s off: %s (errno %d)\n", res, error ? "FAILED" : "done", error);
++	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
++	return error;
++}
++
++/* a clk-rpmh VRM clock (the WCN3990's RF reference clock "rfclka2"): value 1 at the resource's address + 4 */
++int
++sweet_rpmh_rfclk_enable(const char *res)
++{
++	int error = EIO;
++	uint32_t address = 0;
++
++	if (!res || strncmp(res, "rfclk", 5)) {
++		return EINVAL;
++	}
++	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
++		return EBUSY;
++	}
++	if (rh_poisoned) {
++		goto out;
++	}
++	error = rh_map();
++	if (!error) {
++		error = rh_lookup(res, RH_VRM, &address);
++	}
++	if (!error) {
++		const uint32_t addresses[1] = {address + 4};
++		const uint32_t values[1] = {1};
++
++		error = rh_send(addresses, values, 1, res);
++	}
++out:
++	printf("SWEET RPMH: clock %s: %s (errno %d)\n", res, error ? "FAILED" : "on", error);
++	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
++	return error;
++}
++
++/*
++ * Rail (ARC) votes, as Linux's rpmhpd does for a remote processor's power domains (qcom_q6v5_pas
++ * adsp_pds_enable): the resource's cmd-db address gets the level (the "vlvl" of the resource: 64
++ * low SVS, 128 SVS, 192 SVS L1, 256 nominal, ...). Up to three resources in one ACTIVE request.
++ */
++int
++sweet_rpmh_arc_votes(const char *const *res, const uint32_t *level, unsigned n)
++{
++	uint32_t addresses[3];
++	int error;
++
++	if (n == 0 || n > 3) {
++		return EINVAL;
++	}
++	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
++		return EBUSY;
++	}
++	error = EIO;
++	if (rh_poisoned) {
++		printf("SWEET RPMH: previous uncertain transaction; refusing further access\n");
++		goto out;
++	}
++	error = rh_map();
++	for (unsigned i = 0; !error && i < n; i++) {
++		error = rh_lookup(res[i], RH_ARC, &addresses[i]);
++	}
++	if (!error) {
++		error = rh_send(addresses, level, n, "rail levels");
++	}
++out:
++	printf("SWEET RPMH: rail votes (%s %u, ...): %s (errno %d)\n", res[0], level[0], error ? "FAILED" : "ok", error);
++	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
++	return error;
++}
++
++#define BCM_COMMIT      (1u << 30)
++#define BCM_VALID       (1u << 29)
++#define BCM_VOTE(x, y)  (BCM_COMMIT | BCM_VALID | ((uint32_t)(x) & 0x3fffu) << 14 | ((uint32_t)(y) & 0x3fffu))
++#define BCM_ACV_APPS    8u
++
++/*
++ * The memory bandwidth vote: `vote` (1..16383, in the BCMs' own units; 16383 the most) as average and
++ * peak on MC0 and SH0, and ACV's bit for the application processor. send=false only looks the BCMs up
++ * in cmd-db and says where they are.
++ */
++int
++sweet_rpmh_ddr_vote(uint32_t vote, bool send)
++{
++	uint32_t mc0 = 0, sh0 = 0, acv = 0;
++	int error;
++
++	if (vote == 0 || vote > 0x3fffu) {
++		return EINVAL;
++	}
++	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
++		return EBUSY;
++	}
++	error = EIO;
++	if (rh_poisoned) {
++		printf("SWEET RPMH: previous uncertain transaction; refusing further access\n");
++		goto out;
++	}
++	error = rh_map();
++	if (!error) {
++		error = rh_lookup("MC0", RH_BCM, &mc0);
++	}
++	if (!error) {
++		error = rh_lookup("SH0", RH_BCM, &sh0);
++	}
++	if (!error) {
++		error = rh_lookup("ACV", RH_BCM, &acv);
++	}
++	if (!error && send) {
++		const uint32_t addresses[3] = {mc0, sh0, acv};
++		const uint32_t values[3] = {BCM_VOTE(vote, vote), BCM_VOTE(vote, vote), BCM_VOTE(0, BCM_ACV_APPS)};
++		error = rh_send(addresses, values, 3, "DDR bandwidth");
++	}
++out:
++	printf("SWEET RPMH: DDR bandwidth %s %u on MC0 %#x, SH0 %#x, ACV %#x: %s (errno %d)\n",
++	    send ? "vote" : "look-up for a vote of", vote, mc0, sh0, acv, error ? "FAILED" : "ok", error);
++	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
++	return error;
++}
++/*
++ * The crypto engine's path to memory, which TrustZone uses for the PAS calls (zap shader): linux
++ * qcom_scm.c votes it around every one (qcom_scm_bw_enable: icc_set_bw(path, 0, UINT_MAX) on the
++ * sm7150.dtsi scm "interconnects", MASTER_CRYPTO_CORE_0 -> SLAVE_EBI_CH0). In sm7150.c that path's
++ * BCMs are CE0 (qxm_crypto), SN11 (the aggre2 NoC to the system NoC), SN0 (to the GEM NoC), then
++ * SH0, MC0 and ACV, which sweet_rpmh_ddr_vote() votes. Without it, our PAS_MEM_SETUP came back
++ * -3145798 while the same call works for Linux.
++ */
++int
++sweet_rpmh_crypto_vote(uint32_t vote)
++{
++	uint32_t ce0 = 0, sn11 = 0, sn0 = 0;
++	int error;
++
++	if (vote == 0 || vote > 0x3fffu) {
++		return EINVAL;
++	}
++	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
++		return EBUSY;
++	}
++	error = EIO;
++	if (rh_poisoned) {
++		printf("SWEET RPMH: previous uncertain transaction; refusing further access\n");
++		goto out;
++	}
++	error = rh_map();
++	if (!error) {
++		error = rh_lookup("CE0", RH_BCM, &ce0);
++	}
++	if (!error) {
++		error = rh_lookup("SN11", RH_BCM, &sn11);
++	}
++	if (!error) {
++		error = rh_lookup("SN0", RH_BCM, &sn0);
++	}
++	if (!error) {
++		const uint32_t addresses[3] = {ce0, sn11, sn0};
++		const uint32_t values[3] = {BCM_VOTE(vote, vote), BCM_VOTE(vote, vote), BCM_VOTE(vote, vote)};
++		error = rh_send(addresses, values, 3, "crypto bandwidth");
++	}
++out:
++	printf("SWEET RPMH: crypto bandwidth vote %u on CE0 %#x, SN11 %#x, SN0 %#x: %s (errno %d)\n", vote, ce0, sn11, sn0,
++	    error ? "FAILED" : "ok", error);
++	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
++	return error;
++}
++
+ #endif /* ARM64_BOARD_CONFIG_SWEET */

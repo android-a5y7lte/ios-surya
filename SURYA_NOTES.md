@@ -88,6 +88,23 @@ run; 4 stock patches are for other releases). On top, sunfish `ios-sunfish` 12fd
 - `super.raw` is truncated (8961266 sectors; `vendor` starts at sector 10487808): **no vendor firmware in it**. No
   modem image or vendor ROM for surya was found under the home directory (depth 4).
 
+
+### Port: patches 0203-0205 (2026-12-13). NOT booted, not yet built on CI
+- 0203 RPMh votes; 0204 modem + WCN3990 driver + `SweetWiFi.cpp`, as applied; 0205 surya changes (its header lists them).
+- Checked here on the CI build tree of run 49018472628 with `clang-18` (not Apple's clang): the five touched C/C++
+  files compile with the CI flags, every symbol they reference is in that kernel or in them, and the whole series
+  replays from Apple's xnu-8796.141.3 (same 6 skips as before). `tools/xnu-cc.py` needs `CLANG` and `CI_DXB`
+  changed for this repo; that local copy was not committed.
+- Nothing runs without boot-arg `mpss=1`. One change applies always: RPMh votes now use TCS 1 (TCS 0 = GPU).
+- Gates, one RAM boot each: `mpss=1 mpss_step=1` (TrustZone takes header + place, modem not started);
+  `mpss=1` (modem up, firmware service to "FW ready", radio off); `mpss=1 wlanprobe=6` (WMI + scan);
+  `wlanprobe=7` (join `/fw/wlan/net.conf`); `wlanprobe=8` (service loop, Settings). `mpss_log=1` for every event.
+- Unverified on hardware: TrustZone reading from 0x93b00000; the rmtfs buffer at 0x93900000 (yavuz used it);
+  the translating SMMU bank; whether iOS userland needs more (sunfish's `sweet-ifnamer`, not ported).
+- **Firmware still needed** on the iOS root (from the phone, never in git): `/fw/modem/modem.mdt` + `modem.b*`,
+  `/fw/tftp/wlanmdsp.mbn` (+ carrier mbn configs), `/fw/wlan/bdf_j20g.bin`, `/fw/rmtfs/{modemst1,modemst2,fsg,fsc}.img`,
+  optional `/fw/wlan/net.conf` (SSID line, then the PMK as 64 hex digits).
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

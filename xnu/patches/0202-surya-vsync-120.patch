@@ -1,0 +1,91 @@
+surya: software vsync 8333 us once the panel is at 120 Hz (follows patch 0201's switch).
+
+The period changes only after the frame counter has confirmed 120 Hz; otherwise it stays 16667 us.
+The timer now re-arms on a fixed grid, and logs the achieved rate every 5 s at 120.
+
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-12-12 21:49:19.023903965 +0200
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-12-12 21:49:19.053589138 +0200
+@@ -80,6 +80,9 @@
+ #define SWEET_FB_NOTIFY_TYPES           8
+ #define SWEET_FB_NOTIFY_VSYNC           5
+ #define SWEET_FB_VSYNC_US               16667
++/* 0202: the software vsync period. 16667 until patch 0201's thread has switched the panel to 120 Hz and seen it. */
++#define SWEET_FB_VSYNC_US_120           8333
++static volatile uint32_t sweet_fb_vsync_us = SWEET_FB_VSYNC_US;
+ #define SWEET_FB_DOT_PITCH              458     /* ppi, as the iPhone X panel */
+ /*
+  * The iOS userland only has status bar / layout data for real iPhone
+@@ -401,6 +404,9 @@
+ 			IOSleep(200);
+ 			mhz = sweet_fps_measure(intf);
+ 			IOLog("SWEET FPS: frame counter after restore %llu.%03llu Hz\n", mhz / 1000, mhz % 1000);
++		} else {
++			sweet_fb_vsync_us = SWEET_FB_VSYNC_US_120;
++			IOLog("SWEET VSYNC: software vsync now every %u us\n", sweet_fb_vsync_us);
+ 		}
+ 		for (int round = 1; round <= 3; round++) {
+ 			sweet_intf_round(intf, round);
+@@ -504,6 +510,45 @@
+ 	return true;
+ }
+ 
++/*
++ * 0202: next tick one period after the previous deadline, not after "now", so handler latency does not add up
++ * (at 8333 us that would fall well short of 120). Fallen a whole period behind, or just changed period: restart from now.
++ * Only the vsync work loop calls this. At 120 it logs the achieved tick rate every 5 s.
++ */
++static void
++sweet_fb_vsync_rearm(IOTimerEventSource *timer)
++{
++	static uint64_t next, window, ticks;
++	const uint32_t us = sweet_fb_vsync_us;
++	uint64_t period = 0, five_s = 0;
++	nanoseconds_to_absolutetime((uint64_t)us * 1000, &period);
++	nanoseconds_to_absolutetime(5000000000ULL, &five_s);
++	const uint64_t now = mach_absolute_time();
++
++	next += period;
++	if (next <= now || next > now + period) {
++		next = now + period;
++	}
++	timer->wakeAtTime(next);
++
++	if (us == SWEET_FB_VSYNC_US) {
++		return;
++	}
++	if (window == 0) {
++		window = now;
++		return;
++	}
++	ticks++;
++	if (now - window >= five_s) {
++		uint64_t ns = 0;
++		absolutetime_to_nanoseconds(now - window, &ns);
++		const uint64_t mhz = ticks * 1000000000000ULL / ns;
++		IOLog("SWEET VSYNC: %llu ticks in %llu ms = %llu.%03llu Hz\n", ticks, ns / 1000000, mhz / 1000, mhz % 1000);
++		window = now;
++		ticks = 0;
++	}
++}
++
+ void
+ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ {
+@@ -539,7 +584,7 @@
+ 			}
+ 			IOLockUnlock(fb->fPanelLock);
+ 		}
+-		sender->setTimeoutUS(SWEET_FB_VSYNC_US);
++		sweet_fb_vsync_rearm(sender);
+ 		return;
+ 	}
+ 	if (fb->fDirty && (count % fb->fFlushTicks) == 0) {
+@@ -547,7 +592,7 @@
+ 		IOLockWakeup(fb->fLock, &fb->fKick, true);
+ 	}
+ 	IOLockUnlock(fb->fLock);
+-	sender->setTimeoutUS(SWEET_FB_VSYNC_US);
++	sweet_fb_vsync_rearm(sender);
+ }
+ 
+ void

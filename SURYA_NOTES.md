@@ -3659,3 +3659,15 @@ QuartzCore 17 %, malloc 12 %, Turnip 12 %). Reusing work between draws: assessed
 `/var/root/TCC.mobile.pre-tcc.bak`). `surya-m2v-locked` not merged. Install bundles by temp file + `mv`, never `cp` in place.
 
 **Do not** read `/dev/rufsroot0` from iOS: it panicked the phone on 12-09 and hung it again on 12-12.
+
+## Known issues / backlog
+
+### Wallpaper picker is black / empty (noted 2026-12-13, not investigated)
+Settings → Wallpaper, adding a new wallpaper: the picker shows black / empty, as if there are no files.
+
+Possible causes to check later (guesses, none verified):
+1. Stock wallpapers missing from the installed image, or keyed to a device identifier the port does not report
+   (the port identifies as iPhone X). On iOS 16 they are expected under `/Library/Wallpaper/`.
+2. The "Choose from Photos" path fails: PhotoKit / `assetsd` / `photolibraryd` not running, or TCC denying Settings
+   access to Photos.
+3. A Metal / QuartzCore render path faults silently and falls back to black.

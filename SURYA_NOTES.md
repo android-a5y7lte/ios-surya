@@ -3629,3 +3629,33 @@ The file persists across reboots (user partition). Verify at init:
 MTL2[<pid> backboardd]: TU_DEBUG=noubwc,flushall, log /var/local/turnip-backboardd.log
 ```
 Clear the pipeline cache if switching flags mid-run: `rm -rf /var/local/m2v-cache/backboardd/*`.
+
+## 2026-12-12: 120 Hz works (handoff; branch `surya-fps120`, not merged)
+
+**Result.** Panel and software vsync run at 120 Hz. Owner: "a bit better, crisper motion, more responsive, not 2x smoother"; no stutter or
+wrong-speed animations. Scrolling frame rate is unchanged (limited by rendering, not the display).
+
+- Patches: 0200 read-only INTF1 probe (`surya_vsync=1`), 0201 panel switch (`surya_fps120=1`, about a minute after the display driver starts;
+  writes nothing unless the 60 Hz state matches; reverts if the frame counter is not near 120), 0202 software vsync 8333 us after that switch.
+- Builds: CI 48981267050 (0200), 49004703016 (0201), 49018472628 (0202, commit 2456186). All passed.
+- Image in use: `shim/out/shim-boot-surya-test5-cpu8-vsync120.img` = the fbthread args + `surya_fps120=1`:
+  `CPUS=8 ARGS="sweetgpu=18 sweetzap=1 sweetusb=2 sweetmtl=1 sweetgpulevel=7 sweetbwap=1 sweetgpufloor=4 sweetmtlsyncsubmit=1 surya_fps120=1" tools/surya-test4.sh KERNEL 5`
+- Measured: before 59.97 Hz (vtotal 4928); after 119.87 to 119.95 Hz (vtotal 2464); software vsync 119.99 to 120.02 Hz. Details:
+  `evidence/2026-12-12-120hz-investigation.md`.
+- `tools/sweet-usbnet.sh` now puts 192.168.7.1 back when NetworkManager or a phone reboot removes it.
+
+**Screen off/on (tested):** picture and 120 Hz come back. The panel stayed lit when off because no image had `sweetbl=1`, so
+SweetBacklight never started; `tools/surya-test4.sh` now adds it (variant 5). With it the owner sees full black and normal brightness on wake.
+Current image: `shim/out/shim-boot-surya-test5-cpu8-vsync120-bl.img` (the args below; the script adds `sweetbl=1`).
+
+**Not tested:** long sessions, battery and heat.
+
+**Frame time.** Re-profile with the Vec-reserve bundle looks like 2026-12-09 (our Metal->Vulkan layer 48 % of the render thread's CPU,
+QuartzCore 17 %, malloc 12 %, Turnip 12 %). Reusing work between draws: assessed, **not recommended**
+(`evidence/2026-12-12-draw-path-reuse.md`). Performance work is closed for now.
+
+**Phone and leftovers (owner decides).** The last boot was that image, from RAM. Live bundle: Vec-reserve (HakiosMetal 7427c51e); baseline backup
+`/var/root/HakiosMetal.bundle.cabd902-0200-pre-newinode.bak`. Two SpringBoard Motion rows added to TCC.db (backup
+`/var/root/TCC.mobile.pre-tcc.bak`). `surya-m2v-locked` not merged. Install bundles by temp file + `mv`, never `cp` in place.
+
+**Do not** read `/dev/rufsroot0` from iOS: it panicked the phone on 12-09 and hung it again on 12-12.

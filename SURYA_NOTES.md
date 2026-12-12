@@ -21,7 +21,7 @@ Read-only study. No code changed, phone not touched. Claims about other ports ar
 - **Use `lopro104/hakios_kernel_google_sunfish`, branch `ios-sunfish` (12fd53b)**: WiFi as XNU patches 0130-0185,
   `bsd/dev/sweet_mpss.c` + `sweet_wlan_util.c` + `sweet_rpmh.c`, `iokit/Kernel/arm/SweetWiFi.cpp`. xnu-8796; 84 patch
   files are byte-identical to ours (same names, up to 0081). Pixel 4a, started by ABL, iOS 16.5: scan, join from
-  Settings, DHCP, traffic. **Apply to our tree not tried yet.**
+  Settings, DHCP, traffic. Trial apply: see below.
 - Branch `sunfish-27` (c574dca) has the same chain as `drivers/board/sm7150_mpss.c` (Darwin 27). Its
   `drivers/board/wifi.c` and `wlfw.c` are for a **different radio (WCN6750, ath11k)**: not our chip.
 - `yavuzhanozyer/hakios-xnu-kernel` (surya, main ae9af13; WiFi also on `ccr-2bcb1e3b-mgqaxl` 7699414a).
@@ -71,6 +71,22 @@ Its pull script and SERVICE READY work are useful; the sunfish patch stack is th
 
 Read in full: `wlfw.c` (27-branch), and in `sm7150_mpss.c` the modem start, run loop, WLFW exchange and SMMU parts.
 Only skimmed: the data path, station join and Apple80211 code; the iOS 16 patches by name, file list and excerpts.
+
+
+### Trial apply and `super.raw` (2026-12-13, PC only)
+Tree: apple-oss `xnu-8796.141.3` + the patch set CI applies (199 apply; 0031/0041 need the HFS staging script, not
+run; 4 stock patches are for other releases). On top, sunfish `ios-sunfish` 12fd53b patches 0130-0139, 0147, 0149,
+0150, 0152-0154, 0159, 0164, 0165, 0167, 0169-0173, 0175, 0178, 0179, 0181, 0185 (30).
+- As they are: 23 apply, 7 reject hunks. `sweet_mpss.c` changes all apply.
+- With the `bsd/dev/sweet_rpmh.c` hunks of their 0087 and 0107 applied first: **26 apply**, and every `sweet_rpmh_*`
+  function the driver calls is defined.
+- Left, all small: 0130 (`sweet_mpss_init` declaration + call in `sweet_ufs.c`; also `bsd/conf/files` in 0130/0139),
+  0152 (`int swu_no_ht;` in `sweet_wlan_util.c`), 0170 (`SweetWiFi.cpp` line in `iokit/conf/files.arm64`).
+- **Not compiled.** CI skips a patch that does not apply with only a warning, so ported patches must be rebased.
+- Surya constants still to change in `sweet_mpss.c`: `MPSS_MEMORY_SIZE`, `RMTFS_ASSIGN_PHYS` and `RMTFS_BUFF_PHYS`
+  (0xfde01000, 6 MB there), `WLFW_MSA_ADDR/SIZE`, `WLFW_BDF_PATH`, and the `kvtophys` buffers handed to TrustZone.
+- `super.raw` is truncated (8961266 sectors; `vendor` starts at sector 10487808): **no vendor firmware in it**. No
+  modem image or vendor ROM for surya was found under the home directory (depth 4).
 
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 

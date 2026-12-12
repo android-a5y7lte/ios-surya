@@ -125,3 +125,5 @@
   7.5, instantiate 5.0, itself 4.2, bind 3.7. end_encoding 10 %, commit 3 %, finish_grow 3.1 %. Same shape as 2026-12-09: Vec-reserve changed nothing visible.
   Report: logs/tsample-120hz-report.txt; script logs/tsample-report-masked.py (names Vec-reserve HakiosMetal from the CI 48168600050 dSYM, 98 % matched).
 - Closed out 120 Hz: handoff in SURYA_NOTES.md on surya-fps120. Screen off/on at 120 Hz still not tested.
+- Screen-off stays lit: images lacked sweetbl=1 (SweetBacklight never started; old logs show it working with it). Packed shim-boot-surya-test5-cpu8-vsync120-bl.img (vsync120 + sweetbl=1), NOT booted; surya-test4.sh now adds sweetbl=1 (uncommitted on surya-fps120 until seen working).
+- RESULT: with sweetbl=1 the panel is fully black when off, brightness returns (owner; log shows backlight off/on, no failures). Committed.

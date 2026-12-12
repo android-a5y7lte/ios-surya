@@ -39,7 +39,7 @@ NAME=test$VARIANT; [ "$CPUS" = 1 ] || NAME=$NAME-cpu$CPUS; [ "$FBHZ" = 60 ] || N
 case "$VARIANT" in
 	4) EXTRA='' ;;
 	4b) EXTRA=' rd=ufsroot0' ;;
-	5) EXTRA=' rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 sweetfb_noconsole=1 sweetfb_hz='"$FBHZ" ;;
+	5) EXTRA=' rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 sweetfb_noconsole=1 sweetbl=1 sweetfb_hz='"$FBHZ" ;;
 	*) echo "error: variant must be 4, 4b or 5" >&2; exit 1 ;;
 esac
 # Tests 4/4b: buttons off and no log ring (nothing may write). Test 5: the

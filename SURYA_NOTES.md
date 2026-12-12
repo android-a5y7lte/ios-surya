@@ -3644,7 +3644,11 @@ wrong-speed animations. Scrolling frame rate is unchanged (limited by rendering,
   `evidence/2026-12-12-120hz-investigation.md`.
 - `tools/sweet-usbnet.sh` now puts 192.168.7.1 back when NetworkManager or a phone reboot removes it.
 
-**Not tested:** screen off and on at 120 Hz, long sessions, battery and heat.
+**Screen off/on (tested):** picture and 120 Hz come back. The panel stayed lit when off because no image had `sweetbl=1`, so
+SweetBacklight never started; `tools/surya-test4.sh` now adds it (variant 5). With it the owner sees full black and normal brightness on wake.
+Current image: `shim/out/shim-boot-surya-test5-cpu8-vsync120-bl.img` (the args below; the script adds `sweetbl=1`).
+
+**Not tested:** long sessions, battery and heat.
 
 **Frame time.** Re-profile with the Vec-reserve bundle looks like 2026-12-09 (our Metal->Vulkan layer 48 % of the render thread's CPU,
 QuartzCore 17 %, malloc 12 %, Turnip 12 %). Reusing work between draws: assessed, **not recommended**

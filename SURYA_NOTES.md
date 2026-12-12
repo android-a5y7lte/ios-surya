@@ -13,6 +13,171 @@ reference. **This file is the handoff for the surya port.**
 | Panel | **Huaxing** variant (confirmed by the owner while testing postmarketOS) |
 | Dev PC | Linux Mint |
 
+## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
+
+**Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,
+screen off/on works. Scrolling and app opens are still laggy.
+
+**Root cause.** The surya display path never waited for the GPU. SwapEnd only recorded the frame and the vsync timer
+CPU-copied the surface to the panel. HakiosMetal deliberately does not wait in backboardd, because it expects the
+kernel's swap to (the 0243 comment in `NativeBridgeMetalFrontend.mm`). Frames were copied while still being drawn.
+
+**Fix (`xnu/patches/0198`).** A present thread, kicked by the vsync timer, waits for the last GPU submission made before
+the swap, cleans+invalidates the CPU's view of the surface and copies it. The timer never blocks on the GPU. No give-up
+rule: every frame waits up to `sweetfbwait` ms (default 1000, 0 = off), then is copied as is. A panel lock keeps a
+late copy from repainting during the power-off fade. Statistics every 5 s (`SWEET FB: 0198 ...`) while frames come.
+It waits for all work submitted before the swap (surya's 0x7b imports are not tied to surfaces, unlike vayu's gpuFence).
+
+- The first version waited on the timer thread and stopped waiting after 3 late frames: less glitching, then it crept back.
+- Did not change the glitches: `sweetmtlsyncsubmit=1` alone, flushing every IOSurface in the frontend (slower),
+  `TU_DEBUG=sysmem` (worse, black patches).
+- Not covered: SwapWait is still a no-op, so backboardd can redraw a surface the kernel has not copied yet. Counted as
+  "same surface again": 13 of 405 copies in the test boot, with no visible glitch reported.
+
+**Tested configuration.** Kernel: CI xnu run 48153243415 (commit 2549bf1, built on `macos-15-intel`: arm64 runners
+were unavailable). Image: `shim/out/shim-boot-surya-test5-cpu8-fbthread.img` (RAM boot only). Metal bundle: plain
+vayu cabd902 + `userland/turnip-surya/0200` (CI 47708534543). `/var/local/mtl2-tu-debug` = `noubwc,flushall`.
+Build:
+
+    CPUS=8 ARGS="sweetgpu=18 sweetzap=1 sweetusb=2 sweetmtl=1 sweetgpulevel=7 sweetbwap=1 sweetgpufloor=4 sweetmtlsyncsubmit=1" tools/surya-test4.sh KERNEL 5
+
+Keep `sweetmtlsyncsubmit=1`: it makes backboardd's work reach the kernel before its SwapEnd. 0198 was never tried
+without it.
+
+**Measured under load** (three busy 5 s windows, 15 s in all, a small sample): 14 frames/s copied, 70 % had to wait,
+mean wait 36 ms (max 124 ms, none over the limit), copy 3.9 ms. GPU submit-to-seen-done mean 48 ms (max 148 ms) with
+about 24 submissions/s; an earlier boot reached a 117 ms mean. That figure includes queueing and detection delay: it
+is NOT the execution time of one job.
+
+### Next session: GPU speed (nothing started)
+
+Observation to explain: in 3 of 5 busy windows the cycle counter read ~800 MHz effective, i.e. the core looked busy
+nearly all the time at the top clock (in the other two ~120-130). If the counter is right, clock policy is not the
+first limit; the work itself or its memory bandwidth is. Check in this order, one change at a time, using the 0198
+statistics plus the owner's eyes:
+
+1. `TU_DEBUG`: drop `flushall`, then `noubwc` (config file + respring, no build). Both are costly debug options added
+   against these glitches before the cause was known (section "TU_DEBUG = noubwc,flushall" below).
+2. Split queueing from execution: GPU timestamps at the start and end of each submission (kernel patch), and jobs per frame.
+3. Confirm the busy figure with a real busy counter; do not rely on the cycle counter alone.
+4. Memory bandwidth: is the AP-side RPMh vote (`sweetbwap=1`, 0188) really in effect? The GMU-side DCVS_BW_SETTING is 0
+   (0190, as ios-redfin). Measure a fill/copy rate against a Linux or Android figure for this phone.
+5. Clock floor/boost (0192-0195), boot-args only: `sweetgpufloor`, `sweetgpuboostms` A/B.
+6. Submit path: CP_WAIT_FOR_IDLE per submission, fence waits polling with IOSleep(1), the cost of `sweetmtlsyncsubmit=1`.
+
+### 2026-12-08 later: TU_DEBUG flags removed; speed analysis (no build)
+
+- `/var/local/mtl2-tu-debug` is now **empty**. Owner: no glitches (dock, Settings, icons) with both `flushall` and
+  `noubwc` off. This supersedes the section "TU_DEBUG = noubwc,flushall kills the composite glitches" and list item 1.
+  Saved lines on the phone: `.pre-noflushall` (noubwc,flushall), `.pre-noubwc` (noubwc).
+- Speed: owner felt no further change from dropping noubwc. The kernel figures do NOT show a reliable gain either:
+  busy fps / mean wait / done-after were 14.4 / 36 / 48 ms (both on), 17.7 / 22 / 27 ms (flushall off),
+  14.5 / 29 / 42 ms (both off). Short samples, uncontrolled content.
+- Clock (code reading): levels 7=top asked, floor 4, every submit boosts to top for 1000 ms, IFPC/SPTP off. While frames
+  flow the top clock (800 MHz) is already requested: little headroom in boot-args. Not verified that the GMU holds it:
+  the floor code skips re-writing an unchanged level.
+- Submit path (code reading): no wait of tens of ms found. Per submission two CP_WAIT_FOR_IDLE and a flush of the whole
+  32 KiB ring; fence waits poll with IOSleep(1) (~1.15 ms).
+- The cycle counter is not a trustworthy busy measure (readings are spread from <200 to 800); the "busy all the time"
+  reading above is unconfirmed.
+- Proposed next (not built): per-submission GPU counter at start and end -> execution vs queue time and busy share.
+
+### 2026-12-08: GPU timing result (patch 0199, branch `surya-0199-timing` @ 9a22582, not merged)
+
+Boot `shim-boot-surya-test5-cpu8-gputiming.img` (CI 48161637013). Routine: 60 s scrolling Settings + 60 s swiping home
+pages. Ten busy 5 s windows (51 s), 1355 jobs, no lost samples, no panic or timeout:
+
+- Every GPU job came from **backboardd**; no other process submitted.
+- Run time per job: mean 15.6 ms, max 50 ms, 52 % over 16.7 ms. 26.7 jobs/s, 16 frames/s copied to the panel.
+- Queued behind earlier jobs: mean 12 ms, max 137 ms.
+- GPU running 42 % of the time (17-71 % per window): idle more than half the time while scrolling.
+- Core clock while running 798 MHz: clock settings are not the limit (list items 3 and 5 closed).
+- Frontend (log slice): median command buffer 8 render passes, 86 draws, ~9.3 Mpx of pass area (screen is 2.7 Mpx).
+
+So there are two limits: heavy composite jobs (guess: memory bandwidth, not tested), and something outside the GPU that
+leaves it idle (not identified).
+
+### 2026-12-09: backboardd profile while scrolling (tsample; branch `surya-tsample`, CI 48168600050)
+
+CPU sample first (62 s): backboardd 75 % of a core (one thread ~73 %) at ~19 frames/s, about 39 ms of CPU per frame.
+`vmd` (VisualVoicemail) spins a whole core at priority 4 and launchd used 31 %: not investigated.
+
+3500 samples of that thread (`/var/root/tsample backboardd 3500 7000`): 49 % running code, 51 % in a kernel call.
+Of the running samples: 76 % go through our Metal->Vulkan stack. Innermost: HakiosMetal (metal2vulkan runtime) 44 %,
+QuartzCore 20 %, Turnip 13 %, malloc 12 %, memory copy/fill 5 %. By stack: drawIndexedPrimitives ->
+`RenderCommandEncoder::draw_resident` 45 %, `end_pass` 12 %, commit 4 %. No single hot function (top self 4 %): the
+cost is spread over per-draw bookkeeping. vayu measured the same on its phones (build-m2v-bridge.sh) and already builds
+the bridge with fat LTO for cortex-a76, as we do. Newer vayu ad88c77 raises Metal threads to user-interactive QoS
+(not tried). Which cores the thread runs on is unknown. Next idea: boot CPUS=6 (A55 only) and compare.
+
+### 2026-12-09, end of session: core test prepared, NOT run; a raw disk read panicked the phone
+
+**Never read `/dev/rufsroot0` (or `/dev/ufsroot0`) with dd or anything else from iOS.** An agent's read-only dd probe
+for the partition size panicked the kernel (panicked task `dd`, kernel data abort, far 0x102264000; reported by the
+owner from the phone, not captured in the PC log). Never probe the partition end; take the size from the partition
+table (`fastboot getvar partition-size:userdata`, or the GPT). Read the on-disk log ring only from recovery
+(`tools/sweet-log-pull.sh`).
+Cause, not verified: `sweet_ufs_strategy` does reject out-of-range reads (EINVAL), so "read past the end" may not be
+it. The fault address looks like a user address: the raw (physio) path probably `memcpy`s to the caller's pointer after
+`buf_map`, which would make every raw read panic. To be fixed or confirmed before any raw access.
+
+1. Boot core is core 0 (mkadt marks cpu0 `running`; SweetCPU panics unless boot phys_id is 0). So `cpus=6` is cpu0-5,
+   the six A55s, per source. `nproc` = 6 on that boot. **Not confirmed from a kernel log**: the `SWEET CPU` lines are
+   older than the 64 KiB the USB log replays (`msgbuf=` does not change that: it is a separate ring).
+2. The six-core scroll test is **not run**. Image ready: `shim/out/shim-boot-surya-test5-cpu6-gputiming.img`
+   (0199 kernel, only `cpus=8` -> `cpus=6` differs from `...cpu8-gputiming.img`).
+3. New bug: raw disk read panics the kernel (above).
+4. Owner's question "does our scheduler change already prefer fast cores?": not answered in the session. From source
+   reading: our patches contain no scheduler change. The "slow cores only when fast ones are taken" entry in the
+   comparison was yavuzhanozyer's separate HakiOS port (`hakios-xnu-kernel`), which also boots on core 7; neither
+   applies to our build. All 8 cores are one SMP cluster (cluster-type 0) in our device tree, and we have no CPU clock
+   control. Where XNU actually places backboardd on our build has not been measured.
+
+### 2026-12-09: second backboardd profile (tsample, 8 cores, scrolling Settings)
+
+Observation: 1000 samples at 7000 us of the busiest thread (#5, 81% of a core over 1 s; the first profile had 73%).
+73% of samples running user code, 27% inside kernel calls. Running, by library: HakiosMetal 47.5%, QuartzCore 16.7%,
+malloc 13%, turnip 10.4%. `RenderCommandEncoder::draw_resident` is on the stack in 48% of running samples (46% in the
+first profile). Next frame in from draw_resident: settle_draw 15%, Recording::record 13.5%, bind::graphics::instantiate
+9.7%, binding::bind 6.9%, command_uses 4.6%. No function above 5.5% of running time. 18-26% of malloc time comes from
+`RawVec::finish_grow` (Vecs growing without reserved capacity). Raw data: scratchpad only; reproduce with
+`tsample backboardd 1000 7000` and the report script.
+Reading (guess): the render thread is CPU-bound in the Rust Metal-to-Vulkan layer (per-draw bookkeeping), not GPU-bound.
+Which core that thread runs on is NOT known: nothing on the phone reports a thread's core (no `pth_curcpu` in this
+XNU, `thread_info` has none, no sysctl/top/spindump). Options: add `thread->last_processor->cpu_id` to the kernel
+sampler in `bsd/dev/sweet_sample.c` (needs a CI kernel build), or run the six-core image (`cpus=6`, cores 0-5 per
+source) and compare.
+
+### 2026-12-09: backboardd's render thread runs on the A55s (core probe, patch 0201)
+
+Patch 0201 (branch `surya-coreprobe` 26e0d2d, on top of 0199; CI 48330760293) adds boot-arg `sweetcoreprobe=<process>`:
+every 20 ms it notes the CPU each thread of the process is on, printing `SWEET CORE:` lines every 5 s. Image
+`shim/out/shim-boot-surya-test5-cpu8-coreprobe.img` (8 cores, timing args + `sweetcoreprobe=backboardd`). No panic.
+Observation, 60 s scrolling Settings: the render thread (tid 1215, the tsample "busy thread") was on a CPU in 43-90%
+of each 5 s window; of its 1193 on-CPU samples, cores 0-5 (A55) 94.0%, cores 6-7 (A76) 6.0%
+(per core 284 237 183 206 130 82 39 32). An even spread would give the A76 25%. Raw lines: logs/coreprobe-scroll.txt
+(untracked). Next: steer it to cores 6/7 (cpumask boot-arg or big-first rotation masks as in vayu) and compare.
+
+### 2026-12-09/10 handoff: fast cores don't help; Vec-reserve bundle building
+
+- **cpumask test** (patch 0202 on `surya-coreprobe` e338d19, CI 48405328984: `cpumask=` alone now picks the cores; before,
+  the SWEET opt-in forced cpus=1). Image `shim/out/shim-boot-surya-test5-cpumask-c1-coreprobe.img` (core 0 + the two
+  A76s, probe on). Booted fine (nproc 3, no panic, boot ~2x slower). Observation: render thread on the A76s 64% of
+  its on-CPU time (was 6% with 8 cores); GPU jobs per 5 s 68-172 vs ~80-200 on 8 cores. **Owner: same speed.**
+  So core placement is not the limit; the per-draw CPU cost in metal2vulkan is.
+- **Vec-reserve patch** (branch `surya-m2v-reserve` bda5382): `userland/m2v-surya/9001-surya-reserve-per-draw-vecs.patch`
+  (capacity only, in bind_buffers, command_uses, graphics instantiate) and a metal-surya.yml step copying
+  `userland/m2v-surya/*.patch` into the bridge patches. Ceiling: Vec growth is 3.9% of the render thread (first
+  profile, 67/1704 running samples), so expect at most a few %, likely not felt. `cargo check` passes locally.
+  Bundle CI **48414745248** (vayu_ref cabd902155f0..., default repo, bundle=true, macos-15-intel) was still running
+  at the stop; result not checked. Next: check it, install like the cabd902+0200 bundle (backup first), respring,
+  scroll test + tsample.
+- Runtime source for reading/patching: `work/m2v-src` (steelbrain/metal2vulkan 720ef1c + vayu bridge patches, commit
+  6f8ac06 = baseline; untracked). Saved kernel: `work/kernels/kernel-0202-e338d19.sweet`.
+- Bigger wins need the per-draw path itself (draw_resident ~47% of running samples: settle_draw, Recording::record,
+  instantiate, bind; per-field Vec<u8> allocations in instantiate; per-key Vec in EncoderUses::record).
+- Phone at stop: RAM-booted from the cpumask image; `sweet-usbnet.sh` PID 11522 was still running on the PC.
+
 ## Status
 
 - **2026-10-24 12:28 — 🎉 SSH INTO iOS ON SURYA: `ssh root@192.168.7.2` → `iPhone:~ root#`.**
@@ -3464,3 +3629,29 @@ The file persists across reboots (user partition). Verify at init:
 MTL2[<pid> backboardd]: TU_DEBUG=noubwc,flushall, log /var/local/turnip-backboardd.log
 ```
 Clear the pipeline cache if switching flags mid-run: `rm -rf /var/local/m2v-cache/backboardd/*`.
+
+## 2026-12-12: 120 Hz works (handoff; branch `surya-fps120`, not merged)
+
+**Result.** Panel and software vsync run at 120 Hz. Owner: "a bit better, crisper motion, more responsive, not 2x smoother"; no stutter or
+wrong-speed animations. Scrolling frame rate is unchanged (limited by rendering, not the display).
+
+- Patches: 0200 read-only INTF1 probe (`surya_vsync=1`), 0201 panel switch (`surya_fps120=1`, about a minute after the display driver starts;
+  writes nothing unless the 60 Hz state matches; reverts if the frame counter is not near 120), 0202 software vsync 8333 us after that switch.
+- Builds: CI 48981267050 (0200), 49004703016 (0201), 49018472628 (0202, commit 2456186). All passed.
+- Image in use: `shim/out/shim-boot-surya-test5-cpu8-vsync120.img` = the fbthread args + `surya_fps120=1`:
+  `CPUS=8 ARGS="sweetgpu=18 sweetzap=1 sweetusb=2 sweetmtl=1 sweetgpulevel=7 sweetbwap=1 sweetgpufloor=4 sweetmtlsyncsubmit=1 surya_fps120=1" tools/surya-test4.sh KERNEL 5`
+- Measured: before 59.97 Hz (vtotal 4928); after 119.87 to 119.95 Hz (vtotal 2464); software vsync 119.99 to 120.02 Hz. Details:
+  `evidence/2026-12-12-120hz-investigation.md`.
+- `tools/sweet-usbnet.sh` now puts 192.168.7.1 back when NetworkManager or a phone reboot removes it.
+
+**Not tested:** screen off and on at 120 Hz, long sessions, battery and heat.
+
+**Frame time.** Re-profile with the Vec-reserve bundle looks like 2026-12-09 (our Metal->Vulkan layer 48 % of the render thread's CPU,
+QuartzCore 17 %, malloc 12 %, Turnip 12 %). Reusing work between draws: assessed, **not recommended**
+(`evidence/2026-12-12-draw-path-reuse.md`). Performance work is closed for now.
+
+**Phone and leftovers (owner decides).** The last boot was that image, from RAM. Live bundle: Vec-reserve (HakiosMetal 7427c51e); baseline backup
+`/var/root/HakiosMetal.bundle.cabd902-0200-pre-newinode.bak`. Two SpringBoard Motion rows added to TCC.db (backup
+`/var/root/TCC.mobile.pre-tcc.bak`). `surya-m2v-locked` not merged. Install bundles by temp file + `mv`, never `cp` in place.
+
+**Do not** read `/dev/rufsroot0` from iOS: it panicked the phone on 12-09 and hung it again on 12-12.

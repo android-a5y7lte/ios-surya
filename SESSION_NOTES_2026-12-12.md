@@ -117,3 +117,11 @@
   Gotcha: `pgrep -f` logger check matched its own shell; use a bracket pattern ('sweet-usbne[t].sh ...'). Owner should Ctrl-C the old run2 logger.
 - Owner: 120 Hz + 8333 us vsync feels a bit better (crisper, more responsive, not 2x), no stutter or speed errors. Next candidate: GPU frame time (owner decides).
 - Logger fix seen working: at the 22:55:38 reboot enumeration the still-running logger re-added 192.168.7.1 by itself (sudo log). Committing evidence, notes and the fix on surya-fps120 (not pushed).
+- Frame time question: already measured (origin/surya SURYA_NOTES.md, 2026-12-08/09): backboardd ~39 ms CPU per frame (mostly metal2vulkan per-draw work),
+  GPU job run mean 15.6 ms (26.7 jobs/s, 16 frames/s -> ~26 ms GPU per frame, GPU busy 42 %), 800 MHz while running. Today's ~28 ms fence wait includes
+  queueing, not GPU time alone. Today's disk read repeated a panic documented 2026-12-09.
+- Re-profile (vsync120 image, Vec-reserve bundle): tsample backboardd 3500 7000 (cut at 2499 by a 150 s timeout; ~60 ms per sample here, not 7). Running-code
+  samples (1075): HakiosMetal 48 %, QuartzCore 17 %, malloc 12 %, turnip 12 %, copy/fill 6 %. draw_resident on 53 %; under it settle_draw 8.2, Recording::record
+  7.5, instantiate 5.0, itself 4.2, bind 3.7. end_encoding 10 %, commit 3 %, finish_grow 3.1 %. Same shape as 2026-12-09: Vec-reserve changed nothing visible.
+  Report: logs/tsample-120hz-report.txt; script logs/tsample-report-masked.py (names Vec-reserve HakiosMetal from the CI 48168600050 dSYM, 98 % matched).
+- Closed out 120 Hz: handoff in SURYA_NOTES.md on surya-fps120. Screen off/on at 120 Hz still not tested.

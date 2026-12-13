@@ -180,6 +180,25 @@ commit 870d7723 (cited by its notes; reachable through `lopro104/hakios_kernel_g
   the `kern.sweet_mpss_events` sysctl buffer, and the phone has no `sysctl` tool. Before `wlanprobe=6` (scan), make
   `ev()` also printf under `mpss_log=1` (0205, one CI build) or build a small sysctlbyname reader.
 
+### Before the scan: yavuzhanozyer's scan attempts (read 2026-12-13; their observations, from commit messages)
+No scan log files are in their repo; the record is in the messages of `devices/surya/drivers/wifi` commits.
+
+| Symptom | Their fix | In our driver |
+| --- | --- | --- |
+| Channel events, but no scan event, no frame (b7b47c34, e5cdfbde) | scan/requester ids need prefix 0xA000 (c03704ad) | yes |
+| All channels scanned, up to 635 000 frames heard, no beacon to host | HTT setup + RX ring (bbf4c239, ab7b525d) | yes |
+| Noise floor -117 dBm, no network | chain masks 0x3 (4fc6c462): still deaf | yes |
+| Phone hung during scan, three times | HTT ring had been on the audio DSP's image (faecee97) | ours is kernel memory |
+| Still deaf: -117/-119 dBm, not one frame | `bdf_j20g.bin` instead of reference `bdwlan.*` (c82aa71c, 11-12) | yes |
+| Firmware does its own regulatory (events 0x3a001) | send country (e7e02b7a) | **no** (sunfish scans without it) |
+
+- No result with `bdf_j20g.bin` is recorded (last surya Wi-Fi commit 11-19 is about a bad-size board file).
+- Chip gives no board id (0xff), chip id 0x30214.
+- Our log at `wlanprobe=6 mpss_log=1`: "scan STARTED", "scan COMPLETED ... channel visits, beacons, BSS", "BSS ..." lines.
+  It does NOT print noise floor or frame counts; if deaf, add channel-info logging to tell deaf from a lost data path.
+- Fallback to karna's board data needs no rebuild: the path is compiled in, so put `bdf_j20i.bin` on the phone under
+  the name `/fw/wlan/bdf_j20g.bin` (keep the original beside it), then reboot.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

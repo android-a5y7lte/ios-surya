@@ -270,6 +270,11 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   `com.apple.wifi.manager-access` (theos `ldid` needs `libcrypto.so.1.1`: core18 snap, `LD_LIBRARY_PATH`). Cause unknown.
   Next check: what Settings -> Wi-Fi shows.
 
+- **Settings -> Wi-Fi (owner, same boot):** home screen normal, switch on, neighbours listed with bars and locks, the
+  joined network on top with "Weak Security" and a spinner (no tick); detail page renders.
+- Then ran sunfish's unmodified `sweet-wlan` once (`userland/net/`, installed in `/var/root/bin`): service for `en0`
+  published, default route moved to `en0`. Not at boot yet; effect on the spinner to be reported.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

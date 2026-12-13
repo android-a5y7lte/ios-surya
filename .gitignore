@@ -12,3 +12,4 @@ __pycache__/
 logs/
 userland/net/sweet-ifnamer
 userland/net/sweet-wifi-client
+userland/net/sweet-wlan

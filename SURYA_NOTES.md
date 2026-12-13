@@ -287,6 +287,15 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   `surya-netboot.sh` now ends in `sweet-wlan --monitor` (installed). Next boot of the `wifi-wifid` image: join from
   Settings.
 
+### Password join from Settings: failed, cause found (2026-12-13, `logs/wifi-pwjoin.txt`)
+- Observed: without `net.conf` the driver stayed disconnected; Settings listed networks and asked for the password;
+  "Unable to join". No ASSOCIATE reached the driver. `wifid` aborted 4 times (`CrashReporter/wifid-*.ips`):
+  `-[__NSDictionaryM __setObject:forKey:]` with nil. Disassembly: it stores `PRIVATE_MAC_ADDRESS_VALUE` from
+  `MGCopyAnswer("WifiAddressData")`, which was nil.
+- Fix to test (inferred from sunfish's `mkadt.py`): `/chosen` `mac-address-wifi0` (the driver's 02:00:5e:77:e0:01) and
+  `mac-address-bluetooth0`. No CI build: image `shim-boot-surya-test5-cpu8-wifi-wifid-mac.img`. Sunfish notes that
+  MobileGestalt derives UniqueDeviceID from these, so a one-time icon rebuild or similar is possible.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

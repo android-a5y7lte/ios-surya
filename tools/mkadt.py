@@ -132,6 +132,10 @@ def build(seed=None, qemu=False, highmem=False):
         # migrates on every boot. Synthetic ECID (not the phone's); chip-id
         # of the A11 that the iPhone X userland expects.
         ('unique-chip-id', struct.pack('<Q', SWEET_ECID)),
+        # iBoot's MAC addresses (from sunfish). MobileGestalt's WifiAddressData comes from here; without it wifid's private
+        # MAC step stores nil and aborts before a join. Locally administered; the first is the one the WLAN driver uses.
+        ('mac-address-wifi0', bytes.fromhex('02005e77e001')),
+        ('mac-address-bluetooth0', bytes.fromhex('02005e77e002')),
         ('chip-id', u32(0x8015)),
         # Security status as on a dev-fused, undemoted board (tuple 0,0,1,1):
         # MobileGestalt reads these from /chosen, and mobileactivationd's

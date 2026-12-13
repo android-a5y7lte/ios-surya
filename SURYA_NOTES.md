@@ -136,6 +136,17 @@ run; 4 stock patches are for other releases). On top, sunfish `ios-sunfish` 12fd
   `Pistachio-Project/hakios-davinci` commit title says Wi-Fi now runs by default (not inspected). No new commits:
   yavuzhanozyer, Jagaimozito/ios-vayu, teamdevds/hakios-miatoll.
 
+### Second reference: davinci (read 2026-12-13; their claims, not tested here)
+`Pistachio-Project/hakios-davinci` b86913f is board config only. Driver read: `drivers/board/sm7150_mpss.c` at kernel
+commit 870d7723 (cited by its notes; reachable through `lopro104/hakios_kernel_google_sunfish`).
+- **PAS_SHUTDOWN before the first load**: davinci skips it by default (`mpss_no_shutdown=1`): the call "never came
+  back" early in boot under their Darwin 27 kernel, but answered at once under 16.5. yavuz's surya driver only calls
+  it at teardown. Our 0204 always calls it, so step 1 runs it. A hang would end the log at "about to ask TrustZone
+  to give up a modem image it may hold".
+- SCM "interrupted" resumes: 100 here, 1<<20 there (the modem's authentication ran out). Matters at full `mpss=1`.
+- Same as ours: rail/crypto/DDR votes, QMI/rmtfs handler, modem region, 2 MB rmtfs. Theirs: rmtfs from loader low
+  memory, plain kernel pages for TrustZone, MSA 0x97d00000, board data by chip board id, no ldoc11 (surya's DT has it).
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

@@ -3672,9 +3672,16 @@ Possible causes to check later (guesses, none verified):
    access to Photos.
 3. A Metal / QuartzCore render path faults silently and falls back to black.
 
-**Update 2026-12-13 (owner's report):** after the Dec 12-13 kernel updates the picker loads options, but tapping
-"Set as Wallpaper Pair" does not commit the choice or advance to the home screen. The lock-screen unlock path may also
-be broken (not confirmed). To investigate when Wi-Fi is stable; any of these would give the same symptom:
-1. SpringBoard touch routing for that sheet (the tap never reaches the button).
-2. `wallpaperd` crashing on commit.
-3. A broken lock-screen unlock path.
+**Update 2026-12-13 (owner's report, replaces the earlier one of this date):** wallpapers have been set successfully
+before, so the path can work. Committing one specific option, the gradient one in the picker, hangs SpringBoard:
+- "Set as Wallpaper Pair" does not advance to the home screen.
+- Touch stops responding on the stuck view.
+- A short press of Power no longer blanks the screen.
+- Only Power + Volume Down (hardware reset) gets out.
+
+Interpretation (not verified): SpringBoard's main thread is blocked, so it never starts the sleep handshake with
+backboardd (the kernel's backlight path is not suspected). Likely a call during the commit (the wallpaperd or
+backboardd apply path) that blocks with no timeout.
+
+Next, when Wi-Fi is stable: reproduce with the gradient option and pull SpringBoard and wallpaperd logs to find which
+call never returns.

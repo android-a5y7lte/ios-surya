@@ -384,6 +384,16 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   disassembly); Forget does not disconnect (DISASSOCIATE ignored, needs a CI build); clock is 1970 until NTP, so
   HTTPS certificate checks fail in the first minute.
 
+### Session D: why saved networks were not rejoined (2026-12-13)
+- Observed on a boot without `net.conf`: `wifid` auto-join runs after unlock, scans, matches Illyrians, then
+  `SecItemCopyMatching` -25300 -> "No password found ... unsuitable". At join time `securityd` logged
+  `ks_crypt: e00002c7 failed to 'oe' item (class 8)`: `AppleKeyStore` selector 10 (wrap_key) was unimplemented
+  (261 refused calls per boot), so **no keychain item of any app could be saved**.
+- Fix: patch 0206 answers selectors 10/11 the way sunfish's MiniAppleKeyStore does (reversible obfuscation, no
+  secret: keychain items are effectively plaintext on flash). CI dispatched; kernel not yet tested.
+- Test after install: set `net.conf` aside, join once in Settings with the password, restart, no tapping.
+- `net.conf` restored meanwhile (join at boot by the driver; verified `en0` active).
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

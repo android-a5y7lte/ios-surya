@@ -156,6 +156,18 @@ commit 870d7723 (cited by its notes; reachable through `lopro104/hakios_kernel_g
 - Expect "first load: the shutdown call is left out", then "image in place, the modem is NOT started". If TrustZone
   "does not take the modem's header", add `mpss_no_shutdown=0` to the args.
 
+### STEP 1 PASSED on the phone (2026-12-13 17:48)
+- Image `...-wifi-step1.img` (kernel 53f605c7...). Log `logs/wifi-step1.txt` (main checkout, not in git).
+- Observed: rail, crypto and DDR votes ok; no PAS_SHUTDOWN; TrustZone took the header (PAS_INIT_IMAGE from 0x93b04000)
+  and the region (0x8b000000 + 0x8400000); all segments copied; rmtfs memory (0x93900000) shared with the modem;
+  "mpss_step=1: image in place, the modem is NOT started". Phone stayed up (SSH answered). The segment hashes are
+  checked only at AUTH_AND_RESET, which was not run.
+- `/fw` from the first copy (Boot A, COPY-OK, then Power+VolDown) was GONE in the next boot (mount replayed the HFS
+  journal). Cause unknown; guess: writes not yet on flash at the hard reset. The phone has no `sync` or `reboot`.
+  It was copied again during the driver's 300 s wait (SHA256 ok, ~90 s). After any reboot check `/fw` exists.
+- Next: `shim/out/shim-boot-surya-test5-cpu8-wifi-step2.img` (`mpss=1 mpss_log=1`: modem started, to "FW ready",
+  radio off). Packed, not booted.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

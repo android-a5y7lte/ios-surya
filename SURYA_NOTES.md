@@ -3697,7 +3697,11 @@ placeholders (image box, text lines, a button); the main content stays blank.
 - Guess (owner): WebKit, either the JavaScript engine or rendering.
 - Next: load `example.com` (plain HTML). If it renders, try a small local page with and without script.
 
-### No Wi-Fi icon in the status bar while connected (noted 2026-12-13, not investigated)
-`en0` has a lease and carries the default route, but the status bar shows no Wi-Fi symbol. Candidates (guesses): the
-signal from `wifid` to SpringBoard is missing, or `wifid` does not count the driver's own join of `net.conf` as a
-Wi-Fi association. Compare with a join started from Settings.
+### No Wi-Fi icon in the status bar while connected (noted 2026-12-13, open)
+Still missing on a clean boot with everything else working (owner, 2026-12-13): Settings shows the blue tick, `en0` is
+iOS's primary interface, Safari renders speedtest.net at 35.69 Mbps. So routing is not the cause (an earlier guess
+that the icon follows the primary interface is disproven).
+- Owner's direction: investigate together with the Settings Wi-Fi code disassembly. Suspected same family (not
+  proven): SpringBoard's indicator gets no or wrong signal from `wifid`, or `en0` is classified wrongly.
+- The Settings spinner itself is fixed (cause: the address was published under another service ID than the one in
+  `preferences.plist`, `userland/net/sweet-wlan.c` on `surya-wifi`).

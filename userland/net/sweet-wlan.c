@@ -26,6 +26,7 @@ extern SCDynamicStoreRef SCDynamicStoreCreate(CFAllocatorRef, CFStringRef, void 
 extern Boolean SCDynamicStoreSetMultiple(SCDynamicStoreRef, CFDictionaryRef set, CFArrayRef remove, CFArrayRef notify);
 extern Boolean SCDynamicStoreRemoveValue(SCDynamicStoreRef, CFStringRef key);
 extern int SCError(void);
+extern CFPropertyListRef SCDynamicStoreCopyValue(SCDynamicStoreRef, CFStringRef);
 extern const char *SCErrorString(int);
 
 #define SERVICE "4CD8DB21-0AC8-40A5-83C6-094D249CFE68"
@@ -312,7 +313,22 @@ main(int argc, char *argv[])
 		char cur_ip[64] = {0}, cur_mask[64] = {0}, cur_router[64] = {0}, cur_dns[64] = {0}, cur_ssid[64] = {0};
 		int ret = get_wlan_info(cur_ip, cur_mask, cur_router, cur_dns, cur_ssid);
 		if (ret == 0 && cur_ip[0] != 0) {
-			if (!published || strcmp(cur_ip, last_ip) != 0) {
+			/* surya: iOS drops the record again (seen after a join from Settings), and Settings spins without it */
+			bool gone = false;
+
+			if (published) {
+				CFStringRef k = skey("State:/Network/Service/", "/IPv4");
+				CFPropertyListRef v = SCDynamicStoreCopyValue(store, k);
+
+				gone = v == NULL;
+				if (v != NULL) {
+					CFRelease(v);
+				} else {
+					printf("sweet-wlan: the service's address record is gone: publishing again\n");
+				}
+				CFRelease(k);
+			}
+			if (!published || gone || strcmp(cur_ip, last_ip) != 0) {
 				if (publish_service(store, cur_ip, cur_mask, cur_router, cur_dns) == 0) {
 					strncpy(last_ip, cur_ip, sizeof(last_ip) - 1);
 					published = true;

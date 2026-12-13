@@ -355,6 +355,11 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
 - Open driver item: Forget (DISASSOCIATE, 22) does not disconnect; needs a CI build.
 - Ecosystem check: `evidence/2026-12-13-ecosystem-check.md` on branch `surya`.
 
+- Session D boot: after a password join `wifid` flushed 1 known network to the plist. The record
+  `State:/Network/Service/<en0 id>/IPv4` disappears after being published (seen with `sweet-scget`, sunfish's, now in
+  `userland/net/`). `sweet-wlan --monitor` now republishes when it is gone (installed; one removal seen, then it
+  stayed). Spinner result with that: awaiting the owner. USB (`ue0`) is still iOS's primary interface.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

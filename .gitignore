@@ -13,3 +13,4 @@ logs/
 userland/net/sweet-ifnamer
 userland/net/sweet-wifi-client
 userland/net/sweet-wlan
+userland/net/sweet-scget

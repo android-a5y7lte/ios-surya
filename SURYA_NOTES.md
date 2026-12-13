@@ -243,6 +243,16 @@ Settings join (the PMK is derived in the kernel; `wlanprobe=8`). Sunfish says jo
 the `wlan` node in `tools/mkadt.py` (wifid's launchd job needs it) and `userland/net/sweet-ifnamer.c` (without it wifid
 blocked and SpringBoard never drew, on sunfish: add both together).
 
+### Session A passed (2026-12-13): TKIP join + DHCP on the unchanged WPA/WPA2 mixed router
+- Kernel f110f39, CI run 49136542548 (the first run, 49134772397, never got a runner; rerun used `macos-15-intel`).
+  Image `shim-boot-surya-test5-cpu8-wifi-step4-tkip.img` (sha256 1faf19c485386711...), RAM boot, `wlanprobe=7 mpss_log=1`.
+- Observed: 2.4 GHz BSS, group type 2; auth, assoc, 4-way handshake, pairwise (SEC_IND 6) and group (SEC_IND 4) keys;
+  CONNECTED; DHCP lease; router ARP; 3 of 3 pings (2.3-4.6 ms). No panic, USB net still up. Log `logs/wifi-step4-tkip.txt`.
+- Inferred, not shown by the log: TKIP group-frame decryption works (router ARPs arrived before the phone had an
+  address, so they were very likely broadcasts).
+- Not tested: a group rekey, a long-lived link, traffic from iOS itself (`wlanprobe=7` only runs the driver's test).
+- Next, session B: add the `wlan` node (`tools/mkadt.py`) and `sweet-ifnamer` together, boot `wlanprobe=8`.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

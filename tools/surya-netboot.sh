@@ -13,9 +13,9 @@ for i in $(seq 1 60); do
 	if /var/root/bin/route -n get default 2>/dev/null | grep -q 192.168.7.1 &&
 	   /var/root/bin/suryanet >/dev/null 2>&1 && [ -n "$named" ]; then
 		echo "$(date) route + DNS set (try $i)"
-		exit 0
+		break
 	fi
 	sleep 5
 done
-echo "$(date) gave up after 60 tries"
-exit 1
+# Stay running: publish en0 to configd whenever the Wi-Fi driver has a lease (sunfish's sweet-wlan).
+exec /var/root/bin/sweet-wlan --monitor

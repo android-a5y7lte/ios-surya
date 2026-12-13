@@ -279,6 +279,14 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   of that window (`logs/wifi-settingsjoin.txt`, 914-1040 s uptime) has no ASSOCIATE (type 20) or DISASSOCIATE from
   `wifid`, so how the state changed is not known yet.
 
+- **Explained (capture at 1042 s):** "Forget This Network" sends DISASSOCIATE (type 22), which the driver accepts and
+  ignores; no ASSOCIATE followed. The phone stayed joined and Settings showed the network as current again (tick,
+  icon), with no password prompt. "Weak Security" is iOS's label for WPA/TKIP: expected on this router.
+  So a password join from Settings is **not tested yet**, and Forget does not disconnect (to fix).
+- Test set up: `/fw/wlan/net.conf` renamed to `net.conf.off` (rename it back to restore driver auto-join);
+  `surya-netboot.sh` now ends in `sweet-wlan --monitor` (installed). Next boot of the `wifi-wifid` image: join from
+  Settings.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

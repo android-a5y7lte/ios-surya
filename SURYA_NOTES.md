@@ -327,7 +327,9 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
 - Tried: `suryanet` now publishes USB with `PrimaryRank Last` (installed, old binary `suryanet.before-rank`), and the
   manual USB default route was deleted on the running phone. Neither moved the primary interface. The netboot script
   still adds that static route at boot.
-- Next test (needs the owner's OK): restart `configd` while joined, republish, see if the tick appears.
+- `configd` restart (owner approved) did not test it: after `kill`, launchd respawned `configd`, then USB SSH, ping and
+  the log stream stopped, and `en0` did not answer from the PC either (cause not established; a guess is that the new
+  `configd` cleared the interface addresses). Do not repeat this on a phone with only USB to reach it.
 
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 

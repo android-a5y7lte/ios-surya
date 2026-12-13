@@ -199,6 +199,18 @@ No scan log files are in their repo; the record is in the messages of `devices/s
 - Fallback to karna's board data needs no rebuild: the path is compiled in, so put `bdf_j20i.bin` on the phone under
   the name `/fw/wlan/bdf_j20g.bin` (keep the original beside it), then reboot.
 
+### STEP 3 PASSED on the phone (2026-12-13 18:08): the scan receives
+- Kernel 48700f4 (CI 49130585957, `xnu/out-wifi3/`), image `...-wifi-step3.img` (`mpss=1 wlanprobe=6 mpss_log=1`).
+  Log `logs/wifi-step3.txt` (main checkout, not in git; it names neighbouring networks, keep it out of git).
+- Observed: board data 26328 bytes (`bdf_j20g.bin`), chip id 0x30214, FW ready, rails voted (all 0 = ok), SMMU bank 60,
+  WMI READY, HTT 3.89, passive scan completed: 38 channel visits, 12 beacons, 9 BSS on 2.4 and 5 GHz (-40 to -87 dBm).
+  No modem restart, phone stayed up. So `bdf_j20g.bin` works; the j20i fallback is not needed.
+- The firmware reports MAC 00:00:00:00:00:00; the driver uses the fixed local address 02:00:5e:77:e0:01.
+- Next: join. `tools/wifi-netconf.py` writes `/fw/wlan/net.conf` from the PC (WPA2-PSK only), then
+  `...-wifi-step4.img` (`wlanprobe=7`: join, DHCP test). Not booted.
+- Seen in all three WiFi boot logs, so not the radio: userland crash reports for AegirPoster, PosterBoard (step 2),
+  assetsd and speech services. A lead for the wallpaper backlog item on `surya`.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

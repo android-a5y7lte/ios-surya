@@ -168,6 +168,18 @@ commit 870d7723 (cited by its notes; reachable through `lopro104/hakios_kernel_g
 - Next: `shim/out/shim-boot-surya-test5-cpu8-wifi-step2.img` (`mpss=1 mpss_log=1`: modem started, to "FW ready",
   radio off). Packed, not booted.
 
+### STEP 2 PASSED on the phone (2026-12-13 17:51): modem running, WLAN firmware READY, radio off
+- Image `...-wifi-step2.img` (`mpss=1 mpss_log=1`). Log `logs/wifi-step2.txt` (main checkout, not in git).
+- Observed: AUTH_AND_RESET ok ("TRUSTZONE HAS AUTHENTICATED AND STARTED THE MODEM"), GLINK + IPCRTR up, rmtfs opened
+  fs1/fs2/fsg (3 writes ignored, no read errors), TFTP served wlanmdsp.mbn, "THE WLAN FIRMWARE IS READY", then
+  "wlanprobe not set: stopping before mission mode". No panic; phone alive past 40 s of modem life.
+- Not errors: "MPSS CRASH: SFR Init..." is the modem's start-up text; "TFTP client error 9" carries "End of Transfer".
+- `/fw` survived this reboot.
+- Board data: inferred loaded (no "no board data" line, and ready was reached). Board/chip id NOT seen.
+- **Logging gap**: `mpss_log=1` and `mpss_dump` do not exist in our port (earlier notes were wrong). `ev()` only fills
+  the `kern.sweet_mpss_events` sysctl buffer, and the phone has no `sysctl` tool. Before `wlanprobe=6` (scan), make
+  `ev()` also printf under `mpss_log=1` (0205, one CI build) or build a small sysctlbyname reader.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

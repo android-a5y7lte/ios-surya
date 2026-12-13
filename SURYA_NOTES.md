@@ -298,7 +298,7 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
 
 ### Join refused inside iOS with -3903 (2026-12-13, unified log, `logs/wifi-pwjoin2.txt` boot)
 - With the MAC properties: no `wifid` crash; SET 22 and SET 422 reach the driver, no ASSOCIATE. `wifid`'s own log:
-  `Attempting to join WPA network` -> `Failed to associate with Illyrians: -3903` (`isWPA=1`, `Not using Private Mac`).
+  `Attempting to join WPA network` -> `Failed to associate with the home network: -3903` (`isWPA=1`, `Not using Private Mac`).
 - Read logs like this: copy `/var/db/diagnostics` (newest `Persist`, `Special`, `timesync`) and `/var/db/uuidtext`,
   then `~/macos-UnifiedLogs/.../unifiedlog_iterator -m log-archive` (clock restarts each boot: use `boot_uuid`).
 - Change (inferred; sunfish notes the same error for missing capability bits): 0205 also advertises TKIP (1), TKIP MIC
@@ -385,7 +385,7 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   HTTPS certificate checks fail in the first minute.
 
 ### Session D: why saved networks were not rejoined (2026-12-13)
-- Observed on a boot without `net.conf`: `wifid` auto-join runs after unlock, scans, matches Illyrians, then
+- Observed on a boot without `net.conf`: `wifid` auto-join runs after unlock, scans, matches the home network, then
   `SecItemCopyMatching` -25300 -> "No password found ... unsuitable". At join time `securityd` logged
   `ks_crypt: e00002c7 failed to 'oe' item (class 8)`: `AppleKeyStore` selector 10 (wrap_key) was unimplemented
   (261 refused calls per boot), so **no keychain item of any app could be saved**.
@@ -393,6 +393,12 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   secret: keychain items are effectively plaintext on flash). CI dispatched; kernel not yet tested.
 - Test after install: set `net.conf` aside, join once in Settings with the password, restart, no tapping.
 - `net.conf` restored meanwhile (join at boot by the driver; verified `en0` active).
+
+### Parked 2026-12-13 night
+Working: scanning, join from Settings, join at boot via `net.conf`, DHCP + DNS + full routing, 35 Mbps real throughput, Safari rendering.
+Next, when the owner says "CI done" (do not watch CI): pack run 49168473352 (#190, patch 0206) as a RAM-boot image,
+set `net.conf` aside, join once in Settings with the password, wait 5 min, restart, and see whether `wifid` rejoins.
+Until then the phone keeps `net.conf`. Backlog: `SURYA_NOTES.md` on branch `surya`.
 
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 

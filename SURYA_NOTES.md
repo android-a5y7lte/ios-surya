@@ -318,6 +318,17 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   logged `new state Associated`. No wifid crash, no GPU stall.
 - Open: Settings still showed a spinner.
 
+### Why Wi-Fi does not become primary after a Settings join (2026-12-13, unified log)
+- Observed: spinner stays (also after Forget). `en0` routes are `[never] [SCOPED]`. At boot, with no network joined,
+  `configd` itself logs `NetIFCopyCurrentWiFiNetwork returned NULL for en0` + `SetInterfaceRank(en0) = Never`; after the
+  join `wifid` sets `Default`, but no release by `configd` follows. The boot that showed the tick (driver joined by
+  itself before `configd` looked) has no `Never`.
+- Inferred: `configd`'s stale `Never` keeps `en0` non-primary, and that causes the spinner. Not proven.
+- Tried: `suryanet` now publishes USB with `PrimaryRank Last` (installed, old binary `suryanet.before-rank`), and the
+  manual USB default route was deleted on the running phone. Neither moved the primary interface. The netboot script
+  still adds that static route at boot.
+- Next test (needs the owner's OK): restart `configd` while joined, republish, see if the tick appears.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

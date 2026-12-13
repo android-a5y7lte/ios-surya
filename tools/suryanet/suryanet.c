@@ -95,5 +95,10 @@ main(int argc, char **argv)
 	const void *vd[] = { list(dns, ndns) };
 	int err = set(st, "State:/Network/Service/surya-usb/IPv4", k4, v4, 4);
 	err |= set(st, "State:/Network/Service/surya-usb/DNS", kd, vd, 1);
+	/* USB is the main link only while nothing else is up: with Wi-Fi joined, en0 has to be primary (Settings showed an
+	 * endless spinner on a joined network while ue0 stayed primary). SSH over USB is on-link and unaffected. */
+	const void *kr[] = { s("PrimaryRank") };
+	const void *vr[] = { s("Last") };
+	err |= set(st, "State:/Network/Service/surya-usb", kr, vr, 1);
 	return err;
 }

@@ -147,6 +147,15 @@ commit 870d7723 (cited by its notes; reachable through `lopro104/hakios_kernel_g
 - Same as ours: rail/crypto/DDR votes, QMI/rmtfs handler, modem region, 2 MB rmtfs. Theirs: rmtfs from loader low
   memory, plain kernel pages for TrustZone, MSA 0x97d00000, board data by chip board id, no ldoc11 (surya's DT has it).
 
+### Step-1 image repacked with the shutdown skip (2026-12-13); not booted
+- 0205 (523569a): no PAS_SHUTDOWN before the first load (`mpss_no_shutdown=0` restores it), 1<<20 SCM resumes.
+- CI run 49124639209 passed; 0200-0205 applied (skips: the 4 stock patches). Kernel `xnu/out-wifi2/`, SHA256
+  53f605c7...a269 (main checkout, untracked).
+- `shim/out/shim-boot-surya-test5-cpu8-wifi-step1.img` now holds it, SHA256 deb2dac0...d07a. The earlier image is
+  renamed `...-old-523569a-parent.img`.
+- Expect "first load: the shutdown call is left out", then "image in place, the modem is NOT started". If TrustZone
+  "does not take the modem's header", add `mpss_no_shutdown=0` to the args.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

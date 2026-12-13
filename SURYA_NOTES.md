@@ -121,6 +121,21 @@ run; 4 stock patches are for other releases). On top, sunfish `ios-sunfish` 12fd
 - Next session: verify the manifest, check `modem.mdt`'s span fits 132 MB, look at `fsg.img` being 10 MB (sunfish's
   comments assume 2 MB; its write overlay is capped at 2 MB), then `mpss=1 mpss_step=1`.
 
+### Step-1 image packed (2026-12-13); not booted
+- `fsg.img` (10 MB): no change to 0205. 0204 reads the rmtfs files from `/fw/rmtfs/` on demand, by sector offset, into the
+  2 MB shared window; file size does not matter. Writes are ignored. The "fsg is 2 MB" comment belongs to the write
+  overlay in sunfish's `sunfish-27` branch, which is not in our port.
+- `modem.mdt` span is 0x8b000000-0x93400000 = exactly 132 MB: fits `MPSS_MEMORY_SIZE`.
+- `fw-pull/MANIFEST.sha256` verified (341 OK). `fw-pull/MANIFEST.wifi.sha256` = the 310 entries without `audio-adsp/`.
+- Image: `shim/out/shim-boot-surya-test5-cpu8-wifi-step1.img` (main checkout), SHA256 93f95ef6...36534: vsync120 args +
+  `mpss=1 mpss_step=1`, kernel 3bb49a4a...0a47.
+- The firmware is NOT in the image: the driver reads `/fw/` on the iOS root and waits 300 s for `modem.mdt`. Copy it
+  first over USB from the `vsync120-bl` image, then RAM boot the step-1 image.
+- Expected at step 1: "mpss_step=1: image in place, the modem is NOT started", then "failed to start" (by design).
+- Ecosystem since 12-11: sunfish `ios-sunfish` unchanged; `sunfish-27` added modem restart and QRTR flow-control fixes;
+  `Pistachio-Project/hakios-davinci` commit title says Wi-Fi now runs by default (not inspected). No new commits:
+  yavuzhanozyer, Jagaimozito/ios-vayu, teamdevds/hakios-miatoll.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

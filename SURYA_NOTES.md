@@ -360,6 +360,12 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   `userland/net/`). `sweet-wlan --monitor` now republishes when it is gone (installed; one removal seen, then it
   stayed). Spinner result with that: awaiting the owner. USB (`ue0`) is still iOS's primary interface.
 
+- Owner: **blue tick** after closing and reopening Settings. Still no status-bar icon, Safari blank. Observed then:
+  default route and `State:/Network/Global/IPv4` on `ue0` (`surya-usb`), `en0` only scoped; the PC was not forwarding
+  for 192.168.7.0/24 (no NAT rule), so app traffic had nowhere to go. Inferred: `configd`'s `Never` on `en0` (boot
+  without a joined network) keeps USB primary, hence both symptoms. `net.conf` restored for a clean boot.
+- Session D not verified yet: the network is in the plist; a restart without `net.conf` with `wifid` joining is untested.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

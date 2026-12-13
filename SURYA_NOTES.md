@@ -374,6 +374,16 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
 - Test (reversible): added `com.apple.WebKit.GPU` to `/var/local/mtl2-clients` (old list in
   `mtl2-clients.before-webkit`). Result: awaiting the owner.
 
+### Confirmed working by the owner (2026-12-13, clean boot with `net.conf`)
+- Blue tick in Settings; Safari renders real pages after `com.apple.WebKit.GPU` was added to
+  `/var/local/mtl2-clients` (on the phone only; no script sets it); DHCP, DNS, routing; speedtest.net 35.69 Mbps;
+  join at boot without the PC.
+- The join at boot is the driver reading `/fw/wlan/net.conf`. `wifid` rejoining a Settings-saved network after a
+  restart without that file is **untested**.
+- Open: no status-bar Wi-Fi icon (backlog in `SURYA_NOTES.md` on `surya`: investigate with the Settings Wi-Fi
+  disassembly); Forget does not disconnect (DISASSOCIATE ignored, needs a CI build); clock is 1970 until NTP, so
+  HTTPS certificate checks fail in the first minute.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

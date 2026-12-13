@@ -3688,3 +3688,16 @@ call never returns.
 
 Lead (2026-12-13, seen in boot logs, not tied to the hang): `PosterBoard` and `AegirPoster`, both wallpaper processes,
 file crash reports during ordinary boots (`logs/wifi-step1.txt`, `logs/wifi-step2.txt`, lines with ` CRASH `).
+
+### Safari renders only part of a JavaScript site (noted 2026-12-13, not investigated)
+Over Wi-Fi (`surya-wifi` `wlanprobe=8` image): `speedtest.net` shows the HTTPS lock, the top bar and skeleton
+placeholders (image box, text lines, a button); the main content stays blank.
+- Observed: iOS set its clock from the network; the default route was on `en0` with packets going out on it, so
+  Wi-Fi itself looks an unlikely cause (not proven for this page's requests).
+- Guess (owner): WebKit, either the JavaScript engine or rendering.
+- Next: load `example.com` (plain HTML). If it renders, try a small local page with and without script.
+
+### No Wi-Fi icon in the status bar while connected (noted 2026-12-13, not investigated)
+`en0` has a lease and carries the default route, but the status bar shows no Wi-Fi symbol. Candidates (guesses): the
+signal from `wifid` to SpringBoard is missing, or `wifid` does not count the driver's own join of `net.conf` as a
+Wi-Fi association. Compare with a join started from Settings.

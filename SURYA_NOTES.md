@@ -311,6 +311,13 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
 - Not established: the cause. It began about when the PC started copying `/var/db/diagnostics` and then the 3.2 GB
   dyld cache off the phone; the image also changes the device ID (MAC addresses). Watch for it on the next boot.
 
+### Password join from Settings works down to the link (2026-12-13, `logs/wifi-wpacaps.txt`)
+- Kernel 29e8281, CI run 49151336469; image `shim-boot-surya-test5-cpu8-wifi-wpacaps.img`; no `net.conf`.
+- Observed: ASSOCIATE (PMK, kind 6) reached the driver at 214 s; auth, assoc, 4-way, TKIP group key, CONNECTED, DHCP,
+  `en0` up. `wifid`: `Completed Apple80211AssociateAsync (0)`, ASSOC END err=0, IPConfigurationBusy cleared; Settings
+  logged `new state Associated`. No wifid crash, no GPU stall.
+- Open: Settings still showed a spinner.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

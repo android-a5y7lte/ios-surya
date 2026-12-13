@@ -4,11 +4,12 @@ Subject: [PATCH] surya: Wi-Fi addresses, TrustZone buffers, radio order, TCS, RS
 surya's modem, rmtfs, MSA and TrustZone memory; bdf_j20g.bin; no mission mode without wlanprobe, and rails and SMMU
 before it; the 16 MB pool taken early; mpss_step=1 stops before the modem starts; TCS 0 left to the GPU driver;
 no PAS_SHUTDOWN before the first load (mpss_no_shutdown=0 restores it); more SCM resumes;
+mpss_log=1 prints the driver events;
 APPLE80211 RSN_IE (after Jagaimozito/ios-vayu 0016). Not run on the phone.
 
 ---
 diff --git a/bsd/dev/sweet_mpss.c b/bsd/dev/sweet_mpss.c
-index 93649d9..bcd42ae 100644
+index 93649d9..00f2cd6 100644
 --- a/bsd/dev/sweet_mpss.c
 +++ b/bsd/dev/sweet_mpss.c
 @@ -61,9 +61,9 @@ extern uint64_t kvtophys(vm_offset_t va);
@@ -23,7 +24,34 @@ index 93649d9..bcd42ae 100644
  #define PAS_MODEM               4
  #define WIMG_WCOMB              0x6u    /* VM_WIMG_WCOMB: not cacheable | coherent (osfmk/arm/memory_types.h) */
  #define FW_DIRECTORY            "/fw/modem/"
-@@ -174,7 +174,8 @@ scm(const char *what, uint64_t function, uint64_t arguments, uint64_t first, uin
+@@ -117,6 +117,8 @@ static bool g_crash_seen;
+ static size_t g_events_length;
+ static uint32_t g_events_second;
+ 
++static uint32_t g_ev_log;        /* boot-arg mpss_log=1: every event in the kernel's log too (no sysctl tool on the phone) */
++
+ static void
+ ev(const char *format, ...)
+ {
+@@ -139,6 +141,7 @@ ev(const char *format, ...)
+ 			room = sizeof(g_events);
+ 		}
+ 	}
++	size_t start = g_events_length;
+ 	g_events_length += (size_t)snprintf(g_events + g_events_length, room, "%us ", g_events_second);
+ 	va_start(arguments, format);
+ 	g_events_length += (size_t)vsnprintf(g_events + g_events_length, sizeof(g_events) - g_events_length, format, arguments);
+@@ -147,6 +150,9 @@ ev(const char *format, ...)
+ 		g_events[g_events_length++] = '\n';
+ 		g_events[g_events_length] = 0;
+ 	}
++	if (g_ev_log && start < g_events_length) {
++		printf("SWEET EV: %s", g_events + start);
++	}
+ }
+ 
+ struct elf32_phdr {
+@@ -174,7 +180,8 @@ scm(const char *what, uint64_t function, uint64_t arguments, uint64_t first, uin
  
  	printf("SWEET MPSS: about to ask TrustZone %s: smc %#llx, arguments %#llx, %#llx, %#llx\n", what, function, first,
  	    second, third);
@@ -33,7 +61,7 @@ index 93649d9..bcd42ae 100644
  		register uint64_t x0 __asm__("x0") = i == 0 ? function : SCM_INTERRUPTED;
  		register uint64_t x1 __asm__("x1") = arguments;
  		register uint64_t x2 __asm__("x2") = first;
-@@ -303,8 +304,44 @@ loadable(const struct elf32_phdr *segment)
+@@ -303,8 +310,44 @@ loadable(const struct elf32_phdr *segment)
   * error) unless it is shared with the modem's VMID. As Linux does (rmtfs_mem.c: qcom,vmid =
   * MSS_MSA; qcom_scm.c qcom_scm_assign_mem()): owned by HLOS only -> HLOS and MSS_MSA, read/write.
   */
@@ -80,7 +108,7 @@ index 93649d9..bcd42ae 100644
  
  static bool
  mpss_assign_rmtfs(void)
-@@ -318,7 +355,7 @@ mpss_assign_rmtfs(void)
+@@ -318,7 +361,7 @@ mpss_assign_rmtfs(void)
  		return false;
  	}
  	p = (uint8_t *)page;
@@ -89,7 +117,7 @@ index 93649d9..bcd42ae 100644
  	/* +0: the source VM list; +64: the memory (address, size); +128: the new owners; +256: arguments 4 to 7 */
  	*(uint32_t *)(p + 0) = VMID_HLOS;
  	*(uint64_t *)(p + 64) = RMTFS_ASSIGN_PHYS;
-@@ -332,10 +369,9 @@ mpss_assign_rmtfs(void)
+@@ -332,10 +375,9 @@ mpss_assign_rmtfs(void)
  	*(uint64_t *)(p + 264) = phys + 128;    /* new owners */
  	*(uint64_t *)(p + 272) = 48;            /* their size: 2 x 24 */
  	*(uint64_t *)(p + 280) = 0;
@@ -102,7 +130,7 @@ index 93649d9..bcd42ae 100644
  	scm_fifth = phys + 256;
  	result = scm("to share the rmtfs memory with the modem", SCM_64 | SCM_SIP | SCM_MP_ASSIGN, SCM_ARGS_ASSIGN,
  	    phys + 64, 16, phys, &answer);        /* the (address, size) record and its size; the source list */
-@@ -418,11 +454,30 @@ mpss_start(void)
+@@ -418,11 +460,30 @@ mpss_start(void)
  	}
  
  	/* A modem image left by an earlier boot is given up first. */
@@ -137,7 +165,7 @@ index 93649d9..bcd42ae 100644
  		printf("SWEET MPSS: TrustZone does not take the modem's header (%#llx)\n", answer);
  		return false;
  	}
-@@ -469,6 +524,14 @@ mpss_start(void)
+@@ -469,6 +530,14 @@ mpss_start(void)
  	__asm__ volatile ("dsb sy" ::: "memory");
  	note("[%u segments copied, first word after %#llx]", loaded, mpss_first_word());
  	printf("SWEET MPSS: rmtfs memory shared with the modem: %s\n", mpss_assign_rmtfs() ? "yes" : "NO");
@@ -152,7 +180,7 @@ index 93649d9..bcd42ae 100644
  	if (scm("to authenticate the modem and start it", SCM_64 | SCM_SIP | SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_MODEM,
  	    0, 0, &answer) != 0 || answer != 0) {
  		printf("SWEET MPSS: TrustZone does not authenticate/start the modem (%#llx)\n", answer);
-@@ -1002,8 +1065,8 @@ sweet_glink_send_data(struct sweet_glink_state *gl, struct sweet_glink_channel *
+@@ -1002,8 +1071,8 @@ sweet_glink_send_data(struct sweet_glink_state *gl, struct sweet_glink_channel *
  #define RMTFS_QMI_ALLOC_BUFF    4
  #define RMTFS_QMI_GET_DEV_ERROR 5
  
@@ -163,7 +191,7 @@ index 93649d9..bcd42ae 100644
  
  struct qmi_hdr {
  	uint8_t type;
-@@ -2276,11 +2339,11 @@ sweet_servreg_loc_handle(struct sweet_glink_channel *ch, const struct qrtr_hdr_v
+@@ -2276,11 +2345,11 @@ sweet_servreg_loc_handle(struct sweet_glink_channel *ch, const struct qrtr_hdr_v
   */
  #define WLFW_SERVICE            69
  #define WLFW_CLIENT_PORT        100
@@ -179,7 +207,7 @@ index 93649d9..bcd42ae 100644
  #define WLFW_CHUNK              6144u
  #define WLFW_OUT_MAX            6400u
  #define VMID_WLAN               0x18u
-@@ -5055,6 +5118,33 @@ ew_a80211(bool set, struct sweet_a80211req *rq)
+@@ -5055,6 +5124,33 @@ ew_a80211(bool set, struct sweet_a80211req *rq)
  		}
  		break;
  	}
@@ -213,7 +241,7 @@ index 93649d9..bcd42ae 100644
  	case 4: {                                               /* CHANNEL: {version, {version, channel, flags}} */
  		uint32_t out[4] = { 1, 1, up ? ew_a80211_channel(jn.mhz) : 0, up ? ew_a80211_chflags(jn.mhz) : 0 };
  
-@@ -6549,7 +6639,7 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
+@@ -6549,7 +6645,7 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
  		return false;
  	}
  	p = (uint8_t *)page;
@@ -222,7 +250,7 @@ index 93649d9..bcd42ae 100644
  	*(uint32_t *)(p + 0) = VMID_HLOS;
  	*(uint64_t *)(p + 64) = addr;
  	*(uint64_t *)(p + 72) = size;
-@@ -6561,10 +6651,9 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
+@@ -6561,10 +6657,9 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
  	*(uint64_t *)(p + 264) = phys + 128;
  	*(uint64_t *)(p + 272) = 24 * n;
  	*(uint64_t *)(p + 280) = 0;
@@ -235,7 +263,7 @@ index 93649d9..bcd42ae 100644
  	scm_fifth = phys + 256;
  	result = scm("to share the WLAN memory", SCM_64 | SCM_SIP | SCM_MP_ASSIGN, SCM_ARGS_ASSIGN, phys + 64, 16, phys, &answer);
  	ev("WLFW assign_mem %#llx +%#llx (%s): %d", addr, size, secure ? "secure" : "shared", result);
-@@ -6679,9 +6768,27 @@ wlfw_send_cfg(void)
+@@ -6679,9 +6774,27 @@ wlfw_send_cfg(void)
  	wlfw_queue(at);
  }
  
@@ -263,9 +291,11 @@ index 93649d9..bcd42ae 100644
  	uint32_t at = wlfw_begin(WLFW_WLAN_MODE), mode = 0;     /* QMI_WLFW_MISSION_V01 */
  	uint8_t hw_debug = 0;
  
-@@ -7507,6 +7614,16 @@ sweet_mpss_init(void)
+@@ -7506,7 +7619,18 @@ sweet_mpss_init(void)
+ 	}
  	started = true;
  	PE_parse_boot_argn("wlanprobe", &g_wlan_probe, sizeof(g_wlan_probe));
++	PE_parse_boot_argn("mpss_log", &g_ev_log, sizeof(g_ev_log));
  	PE_parse_boot_argn("wlannoht", &swu_no_ht, sizeof(swu_no_ht));
 +	if (g_wlan_probe >= 6) {
 +		vm_offset_t mem = 0;

@@ -262,6 +262,14 @@ blocked and SpringBoard never drew, on sunfish: add both together).
 - Check after boot: home screen draws, then `ssh root@192.168.7.2 /var/root/bin/sweet-wifi-client` lists networks.
 - If SpringBoard stays on the logo: RAM-boot the step4-tkip image (no `wlan` node), which undoes it.
 
+Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
+- Observed: no panic; `wifid` and SpringBoard running (screen not yet checked by eye). `IO80211Interface` published for
+  `en0`. The driver joined `net.conf` by itself (`wlanprobe=8`), DHCP, `en0` up with the lease. `wifid` sends Apple80211
+  requests and gets scan results (type 103, `nbss=9`). A few gets return 102 (types 96, 97, 115, 346).
+- Not working: `sweet-wifi-client` gets `devices: -1` (NULL from `WiFiManagerClientCopyDevices`), also when signed with
+  `com.apple.wifi.manager-access` (theos `ldid` needs `libcrypto.so.1.1`: core18 snap, `LD_LIBRARY_PATH`). Cause unknown.
+  Next check: what Settings -> Wi-Fi shows.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

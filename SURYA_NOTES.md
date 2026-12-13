@@ -253,6 +253,15 @@ blocked and SpringBoard never drew, on sunfish: add both together).
 - Not tested: a group rekey, a long-lived link, traffic from iOS itself (`wlanprobe=7` only runs the driver's test).
 - Next, session B: add the `wlan` node (`tools/mkadt.py`) and `sweet-ifnamer` together, boot `wlanprobe=8`.
 
+### Session B (wifid): ready to boot 2026-12-13
+- No CI build: kernel f110f39 already has `SweetWiFi.cpp`, Apple80211 and the `wlanprobe=8` station loop.
+- `tools/mkadt.py`: sunfish's `wlan` node. `userland/net/`: sunfish's `sweet-ifnamer.c` and `sweet-wifi-client.c`,
+  unmodified, `build.sh` (theos 16.5 SDK). `tools/surya-netboot.sh` runs the ifnamer at boot; installed on the phone
+  (old script kept as `/var/root/bin/surya-netboot.sh.before-wlan`).
+- Image `shim-boot-surya-test5-cpu8-wifi-wifid.img` (`wlanprobe=8 mpss_log=1`), packed from this worktree.
+- Check after boot: home screen draws, then `ssh root@192.168.7.2 /var/root/bin/sweet-wifi-client` lists networks.
+- If SpringBoard stays on the logo: RAM-boot the step4-tkip image (no `wlan` node), which undoes it.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

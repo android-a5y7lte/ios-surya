@@ -4,7 +4,8 @@
   tools/surya-netboot-install.py            install
   tools/surya-netboot-install.py --remove   take the job out again
 
-Copies tools/surya-netboot.sh and tools/suryanet/suryanet to /var/root/bin, then adds
+Copies tools/surya-netboot.sh and tools/suryanet/suryanet and
+userland/net/sweet-ifnamer (build.sh first) to /var/root/bin, then adds
 the launchd job com.surya.netboot (RunAtLoad, /bin/bash /var/root/bin/surya-netboot.sh)
 to /System/Library/xpc/launchd.plist, as tools/surya-add-ssh.py did for sshd.
 The phone keeps a copy of the file it had before: launchd.plist.before-netboot.
@@ -29,8 +30,9 @@ def main():
     if not remove:
         run('ssh', PHONE, 'mkdir -p /var/root/bin')
         run('scp', '-q', os.path.join(HERE, 'surya-netboot.sh'), os.path.join(HERE, 'suryanet', 'suryanet'),
+            os.path.join(HERE, '..', 'userland', 'net', 'sweet-ifnamer'),
             PHONE + ':/var/root/bin/')
-        run('ssh', PHONE, 'chmod 755 /var/root/bin/surya-netboot.sh /var/root/bin/suryanet; '
+        run('ssh', PHONE, 'chmod 755 /var/root/bin/surya-netboot.sh /var/root/bin/suryanet /var/root/bin/sweet-ifnamer; '
             'test -x /var/root/bin/route || echo "WARNING: /var/root/bin/route missing (see SURYA_NOTES.md)"')
     with tempfile.TemporaryDirectory() as d:
         local = os.path.join(d, 'launchd.plist')

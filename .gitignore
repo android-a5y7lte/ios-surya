@@ -10,3 +10,5 @@ xnu/out-*/
 __pycache__/
 # kernel logs pulled from the phone (tools/sweet-log-pull.sh)
 logs/
+userland/net/sweet-ifnamer
+userland/net/sweet-wifi-client

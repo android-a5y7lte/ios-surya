@@ -1,0 +1,12 @@
+#!/bin/sh
+# Build the phone helpers on Linux: theos iOS SDK, clang + ld64.lld, ad-hoc signed.
+# sweet-ifnamer.c and sweet-wifi-client.c are unmodified from lopro104/hakios_kernel_google_sunfish
+# (branch ios-sunfish, 12fd53b, userland/net).
+set -e
+cd "$(dirname "$0")"
+SDK=${SDK:-$HOME/theos/sdks/iPhoneOS16.5.sdk}
+for t in sweet-ifnamer sweet-wifi-client; do
+	clang -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -fuse-ld=lld -Wl,-adhoc_codesign \
+		-framework CoreFoundation -framework SystemConfiguration -o $t $t.c
+	echo "built $(pwd)/$t"
+done

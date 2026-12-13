@@ -207,6 +207,16 @@ def build(seed=None, qemu=False, highmem=False):
             ('compatible', cstr('sweet,display')),
             ('canvas-width', u32(1125)),
             ('canvas-height', u32(2436)),
+        ]),
+        # Wi-Fi node for launchd (from sunfish): com.apple.wifid.plist has
+        # _LimitLoadToDeviceTree wlan/marconi-wifi, so without a wlan node wifid
+        # never starts. Needs userland/net/sweet-ifnamer on the phone
+        # (tools/surya-netboot.sh): without it wifid blocks and, on sunfish,
+        # SpringBoard never drew.
+        node('wlan', [
+            ph(),
+            ('device_type', cstr('wlan')),
+            ('compatible', cstr('wlan,wcn3990') + cstr('wlan')),
         ])])
 
     fbcon = node('sweet-fbcon', [

@@ -3671,3 +3671,10 @@ Possible causes to check later (guesses, none verified):
 2. The "Choose from Photos" path fails: PhotoKit / `assetsd` / `photolibraryd` not running, or TCC denying Settings
    access to Photos.
 3. A Metal / QuartzCore render path faults silently and falls back to black.
+
+**Update 2026-12-13 (owner's report):** after the Dec 12-13 kernel updates the picker loads options, but tapping
+"Set as Wallpaper Pair" does not commit the choice or advance to the home screen. The lock-screen unlock path may also
+be broken (not confirmed). To investigate when Wi-Fi is stable; any of these would give the same symptom:
+1. SpringBoard touch routing for that sheet (the tap never reaches the button).
+2. `wallpaperd` crashing on commit.
+3. A broken lock-screen unlock path.

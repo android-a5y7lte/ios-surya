@@ -3705,3 +3705,15 @@ that the icon follows the primary interface is disproven).
   proven): SpringBoard's indicator gets no or wrong signal from `wifid`, or `en0` is classified wrongly.
 - The Settings spinner itself is fixed (cause: the address was published under another service ID than the one in
   `preferences.plist`, `userland/net/sweet-wlan.c` on `surya-wifi`).
+
+### Wi-Fi status (2026-12-13 night)
+Working: scanning, join from Settings, join at boot via `net.conf`, DHCP + DNS + full routing, 35 Mbps real throughput, Safari rendering (details on branch `surya-wifi`).
+
+### Wi-Fi backlog (2026-12-13)
+- Status-bar Wi-Fi icon missing (entry above; investigate with the Settings Wi-Fi disassembly).
+- Forget This Network does not disconnect: the driver accepts and ignores DISASSOCIATE (needs a CI build).
+- Secure sites fail in the first minute after boot: the clock reads 1970 until NTP, so certificates look invalid.
+- Rejoin of an iOS-saved network after restart: cause found (keychain could not save, AppleKeyStore wrap_key
+  unimplemented); fix is patch 0206 on `surya-wifi`, CI run 49168473352 (#190), **not yet tested**.
+- Safari needs `com.apple.WebKit.GPU` in `/var/local/mtl2-clients`, set by hand **only on this phone**: write an
+  install script for it so a fresh install gets it.

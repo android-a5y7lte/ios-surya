@@ -211,6 +211,15 @@ No scan log files are in their repo; the record is in the messages of `devices/s
 - Seen in all three WiFi boot logs, so not the radio: userland crash reports for AegirPoster, PosterBoard (step 2),
   assetsd and speech services. A lead for the wallpaper backlog item on `surya`.
 
+### STEP 4 on the phone (2026-12-13 18:16): join refused, AP uses a TKIP group cipher
+- Image `...-wifi-step4.img` (`mpss=1 wlanprobe=7 mpss_log=1`), log `logs/wifi-step4.txt` (not in git).
+- `/fw` and `/fw/wlan/net.conf` survived the reboot. Scan again 9 BSS; net.conf loaded; BSS picked (2.4 GHz, -52 dBm).
+- "JOIN: the AP's group cipher is not CCMP: not supported yet" (group type 2 = TKIP). No authentication or
+  association was attempted, DHCP not reached. Phone stayed up.
+- PC's `nmcli` confirms the owner's AP is WPA+WPA2 mixed, pairwise TKIP+CCMP, group TKIP, on both bands.
+- To test the join: set the AP to WPA2 only with AES (CCMP), or use a CCMP-only network; same image and net.conf
+  (same name and passphrase). TKIP group support in the driver would be the alternative (kernel work, CI build).
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

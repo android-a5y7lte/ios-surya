@@ -346,6 +346,15 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   `userland/net/sweet-wlan.c` now reads the en0 service ID from the preferences (installed; old binary
   `/var/root/bin/sweet-wlan.before-svcid`; run once on the live boot). Settings result: awaiting the owner.
 
+### Session D start (2026-12-13)
+- Phone state: `com.apple.wifi.plist` has 0 known networks (the owner had used Forget); `wifid` logs
+  `GET KNOWN NETWORKS LIST err=2` and, at boot, "device not yet unlocked. Not fetching network list". It did call
+  `SecItemAdd` for the password. `net.conf` renamed to `net.conf.off` again.
+- Test: join from Settings, wait 5 min (keychain to storage), restart, see whether `wifid` sends ASSOCIATE by itself.
+  If not, sunfish's references: `tools/sweet-known-networks.py`, `libhakios-scanage`.
+- Open driver item: Forget (DISASSOCIATE, 22) does not disconnect; needs a CI build.
+- Ecosystem check: `evidence/2026-12-13-ecosystem-check.md` on branch `surya`.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

@@ -275,6 +275,10 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
 - Then ran sunfish's unmodified `sweet-wlan` once (`userland/net/`, installed in `/var/root/bin`): service for `en0`
   published, default route moved to `en0`. Not at boot yet; effect on the spinner to be reported.
 
+- **Later the same boot (owner):** blue tick on the joined network and the Wi-Fi symbol in the status bar. The capture
+  of that window (`logs/wifi-settingsjoin.txt`, 914-1040 s uptime) has no ASSOCIATE (type 20) or DISASSOCIATE from
+  `wifid`, so how the state changed is not known yet.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

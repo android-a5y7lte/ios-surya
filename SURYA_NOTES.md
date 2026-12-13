@@ -304,6 +304,13 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
 - Change (inferred; sunfish notes the same error for missing capability bits): 0205 also advertises TKIP (1), TKIP MIC
   (12) and WPA (13) in CARD_CAPABILITIES. Needs a CI build.
 
+### Screen freeze on the MAC-address boot (2026-12-13)
+- Owner: home screen stuck half drawn for ~10 min; forced restart.
+- Observed (`logs/wifi-pwjoin2.txt`): no panic; from 354 s uptime the GPU stops retiring work (`SWEET GPU: user wait
+  for 5807 timed out: fence 5805`, 40 lines). Not in the three earlier Wi-Fi captures. The join taps were at 72-79 s.
+- Not established: the cause. It began about when the PC started copying `/var/db/diagnostics` and then the 3.2 GB
+  dyld cache off the phone; the image also changes the device ID (MAC addresses). Watch for it on the next boot.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

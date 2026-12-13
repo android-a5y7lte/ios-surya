@@ -366,6 +366,14 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   without a joined network) keeps USB primary, hence both symptoms. `net.conf` restored for a clean boot.
 - Session D not verified yet: the network is in the plist; a restart without `net.conf` with `wifid` joining is untested.
 
+### Safari black page on the clean boot (2026-12-13)
+- Observed: `en0` primary, TCP to 1.1.1.1:80/443, apple.com and example.com all connect from a shell; Safari's log
+  has a `status 200` right after the NTP step; `example.com` still black/loading for the owner. Certificate
+  `TemporalValidity` failures only before NTP (clock 1970 for the first minute).
+- Kernel log: `MTL2[com.apple.WebKit.GPU]: not listed (/var/local/mtl2-clients): no Metal device`.
+- Test (reversible): added `com.apple.WebKit.GPU` to `/var/local/mtl2-clients` (old list in
+  `mtl2-clients.before-webkit`). Result: awaiting the owner.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

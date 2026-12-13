@@ -10,7 +10,7 @@ APPLE80211 RSN_IE (after Jagaimozito/ios-vayu 0016). Not run on the phone.
 
 ---
 diff --git a/bsd/dev/sweet_mpss.c b/bsd/dev/sweet_mpss.c
-index 93649d9..a5b7723 100644
+index 93649d9..d78b9ca 100644
 --- a/bsd/dev/sweet_mpss.c
 +++ b/bsd/dev/sweet_mpss.c
 @@ -61,9 +61,9 @@ extern uint64_t kvtophys(vm_offset_t va);
@@ -292,7 +292,17 @@ index 93649d9..a5b7723 100644
  	    mlen > WP_HTT_BUFSZ - JN_RXDESC) {
  		jn.rx_drop++;
  		wp_hist(0x70000000u | ((att >> 24) << 16) | (att & 0xffffu));      /* dropped: the rx_attention bits */
-@@ -5055,6 +5141,33 @@ ew_a80211(bool set, struct sweet_a80211req *rq)
+@@ -4972,7 +5058,8 @@ ew_a80211(bool set, struct sweet_a80211req *rq)
+ 		 * short GI at 20 MHz 19 (the set the Topaz port of this tree found to work). Apple80211AssociateAsync fails with -3903 before it
+ 		 * sends ASSOCIATE unless the capability byte at handle+0x51 has bit 5 (WPA, 13) or bit 6 (WPA2, 14) set.
+ 		 */
+-		static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
++		/* surya: and TKIP 1, TKIP MIC 12, WPA 13: wifid takes a WPA/WPA2 mixed network for a WPA one and got -3903 without them */
++		static const uint8_t has[] = { 1, 2, 3, 6, 9, 10, 12, 13, 14, 17, 19 };
+ 
+ 		for (unsigned i = 0; i < sizeof(has); i++) {
+ 			caps[has[i] / 8] |= (uint8_t)(1u << (has[i] % 8));
+@@ -5055,6 +5142,33 @@ ew_a80211(bool set, struct sweet_a80211req *rq)
  		}
  		break;
  	}
@@ -326,7 +336,7 @@ index 93649d9..a5b7723 100644
  	case 4: {                                               /* CHANNEL: {version, {version, channel, flags}} */
  		uint32_t out[4] = { 1, 1, up ? ew_a80211_channel(jn.mhz) : 0, up ? ew_a80211_chflags(jn.mhz) : 0 };
  
-@@ -6549,7 +6662,7 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
+@@ -6549,7 +6663,7 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
  		return false;
  	}
  	p = (uint8_t *)page;
@@ -335,7 +345,7 @@ index 93649d9..a5b7723 100644
  	*(uint32_t *)(p + 0) = VMID_HLOS;
  	*(uint64_t *)(p + 64) = addr;
  	*(uint64_t *)(p + 72) = size;
-@@ -6561,10 +6674,9 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
+@@ -6561,10 +6675,9 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
  	*(uint64_t *)(p + 264) = phys + 128;
  	*(uint64_t *)(p + 272) = 24 * n;
  	*(uint64_t *)(p + 280) = 0;
@@ -348,7 +358,7 @@ index 93649d9..a5b7723 100644
  	scm_fifth = phys + 256;
  	result = scm("to share the WLAN memory", SCM_64 | SCM_SIP | SCM_MP_ASSIGN, SCM_ARGS_ASSIGN, phys + 64, 16, phys, &answer);
  	ev("WLFW assign_mem %#llx +%#llx (%s): %d", addr, size, secure ? "secure" : "shared", result);
-@@ -6679,9 +6791,27 @@ wlfw_send_cfg(void)
+@@ -6679,9 +6792,27 @@ wlfw_send_cfg(void)
  	wlfw_queue(at);
  }
  
@@ -376,7 +386,7 @@ index 93649d9..a5b7723 100644
  	uint32_t at = wlfw_begin(WLFW_WLAN_MODE), mode = 0;     /* QMI_WLFW_MISSION_V01 */
  	uint8_t hw_debug = 0;
  
-@@ -7506,7 +7636,18 @@ sweet_mpss_init(void)
+@@ -7506,7 +7637,18 @@ sweet_mpss_init(void)
  	}
  	started = true;
  	PE_parse_boot_argn("wlanprobe", &g_wlan_probe, sizeof(g_wlan_probe));

@@ -296,6 +296,14 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   `mac-address-bluetooth0`. No CI build: image `shim-boot-surya-test5-cpu8-wifi-wifid-mac.img`. Sunfish notes that
   MobileGestalt derives UniqueDeviceID from these, so a one-time icon rebuild or similar is possible.
 
+### Join refused inside iOS with -3903 (2026-12-13, unified log, `logs/wifi-pwjoin2.txt` boot)
+- With the MAC properties: no `wifid` crash; SET 22 and SET 422 reach the driver, no ASSOCIATE. `wifid`'s own log:
+  `Attempting to join WPA network` -> `Failed to associate with Illyrians: -3903` (`isWPA=1`, `Not using Private Mac`).
+- Read logs like this: copy `/var/db/diagnostics` (newest `Persist`, `Special`, `timesync`) and `/var/db/uuidtext`,
+  then `~/macos-UnifiedLogs/.../unifiedlog_iterator -m log-archive` (clock restarts each boot: use `boot_uuid`).
+- Change (inferred; sunfish notes the same error for missing capability bits): 0205 also advertises TKIP (1), TKIP MIC
+  (12) and WPA (13) in CARD_CAPABILITIES. Needs a CI build.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

@@ -220,6 +220,29 @@ No scan log files are in their repo; the record is in the messages of `devices/s
 - To test the join: set the AP to WPA2 only with AES (CCMP), or use a CCMP-only network; same image and net.conf
   (same name and passphrase). TKIP group support in the driver would be the alternative (kernel work, CI build).
 
+### Plan from 2026-12-13 (owner): usable Wi-Fi in four sessions
+- **A (now)**: TKIP group cipher in the driver, then one `wlanprobe=7` join on the owner's unchanged mixed-mode router.
+- **B**: Apple80211 and wifid; scan results reach the framework. **C**: Settings -> Wi-Fi lists networks, password
+  prompt, join + DHCP, no PC. **D**: polish, auto-join at boot, remembered networks.
+- Push each session's work to `surya-wifi`; the owner says "CI done" for each build.
+- **Fallback:** if TKIP driver support stalls, the user can switch the router to WPA2/AES-only to test join without the
+  TKIP work.
+
+TKIP reference check (read before writing):
+- No TKIP in the sunfish, sunfish-27, davinci or yavuzhanozyer WCN3990 drivers.
+- `teamdevds/hakios-miatoll` `kernel/lx/src/lx_wpa.c`/`lx_80211.c` (mac80211 shim): 32-byte group key, the two Michael
+  keys SWAPPED for a station, MIC-failure countermeasures.
+- `Jagaimozito/ios-vayu` `userland/wland/radio.c` (same raw WMI as ours): cipher 2, txmic/rxmic 8, but NO swap. Their
+  README claims CCMP only, so that path looks untested. 0205 follows miatoll, wpa_supplicant and ath10k.
+- 0205 change: accept group type 2; 32-byte GTK, swapped; install key with cipher 2 and MIC lengths 8; drop frames
+  with a Michael error (rx attention bit 28). No trailer to trim in native-WiFi decap. Not done: TKIP countermeasures
+  (MIC failure report, 60 s back-off). No rekey change (the access point starts group rekeys; already handled).
+
+What sessions B/C already have (read, not tested): 0204 carries sunfish's `en0`, IO80211 parent, Apple80211 ioctls and
+Settings join (the PMK is derived in the kernel; `wlanprobe=8`). Sunfish says join from Settings works. Missing here:
+the `wlan` node in `tools/mkadt.py` (wifid's launchd job needs it) and `userland/net/sweet-ifnamer.c` (without it wifid
+blocked and SpringBoard never drew, on sunfish: add both together).
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

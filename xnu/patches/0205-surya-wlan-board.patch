@@ -5,11 +5,12 @@ surya's modem, rmtfs, MSA and TrustZone memory; bdf_j20g.bin; no mission mode wi
 before it; the 16 MB pool taken early; mpss_step=1 stops before the modem starts; TCS 0 left to the GPU driver;
 no PAS_SHUTDOWN before the first load (mpss_no_shutdown=0 restores it); more SCM resumes;
 mpss_log=1 prints the driver events;
+a TKIP group cipher is accepted (CCMP pairwise);
 APPLE80211 RSN_IE (after Jagaimozito/ios-vayu 0016). Not run on the phone.
 
 ---
 diff --git a/bsd/dev/sweet_mpss.c b/bsd/dev/sweet_mpss.c
-index 93649d9..00f2cd6 100644
+index 93649d9..a5b7723 100644
 --- a/bsd/dev/sweet_mpss.c
 +++ b/bsd/dev/sweet_mpss.c
 @@ -61,9 +61,9 @@ extern uint64_t kvtophys(vm_offset_t va);
@@ -207,7 +208,91 @@ index 93649d9..00f2cd6 100644
  #define WLFW_CHUNK              6144u
  #define WLFW_OUT_MAX            6400u
  #define VMID_WLAN               0x18u
-@@ -5055,6 +5124,33 @@ ew_a80211(bool set, struct sweet_a80211req *rq)
+@@ -3266,7 +3335,7 @@ wp_send_init(void)
+ static struct {
+ 	bool active, hs_done, auth_resp, assoc_resp, kicked, start_resp, stopped, vdev_started, vdev_up, peer, peer_mapped, sec_ind;
+ 	bool svc_mgmt_wmi, mgmt_busy, ptk_installed, key_pending[2], connected;
+-	uint8_t ssid[32], ssid_len, pmk[32], bssid[6], dtim, mgmt_rate, group_type, ptk[16], gtk[16], sta_rsn[32];
++	uint8_t ssid[32], ssid_len, pmk[32], bssid[6], dtim, mgmt_rate, group_type, ptk[16], gtk[32], gtk_len, sta_rsn[32];
+ 	int bss, mgmt_status, eapol_msdu;
+ 	uint16_t mhz, aid, peer_id, auth_status, seq;
+ 	uint32_t start_status, gtk_idx, mgmt_slot, tx_inflight, sta_rsn_len;
+@@ -3829,8 +3898,9 @@ jn_pick(void)
+ 		ev("JOIN: BSS %02x%02x%02x%02x%02x%02x %u MHz %d dBm, beacon %u, dtim %u, group cipher type %u, mgmt rate %#x",
+ 		    jn.bssid[0], jn.bssid[1], jn.bssid[2], jn.bssid[3], jn.bssid[4], jn.bssid[5], jn.mhz, wp.bss[best].rssi,
+ 		    wp.bss[best].bint, jn.dtim, jn.group_type, jn.mgmt_rate);
+-		if (jn.group_type != 4) {
+-			ev("JOIN: the AP's group cipher is not CCMP: not supported yet");
++		/* surya: TKIP (2) to everybody with CCMP between the two is what WPA/WPA2 mixed routers do */
++		if (jn.group_type != 4 && jn.group_type != 2) {
++			ev("JOIN: the AP's group cipher is neither CCMP nor TKIP: not supported");
+ 			return false;
+ 		}
+ 	}
+@@ -4044,7 +4114,8 @@ static int
+ jn_wpa_key(void *arg, int pairwise, unsigned idx, const uint8_t *key, size_t len)
+ {
+ 	(void)arg;
+-	if (len != 16) {
++	/* a TKIP group key is 32 bytes: the key, then the two 8-byte Michael keys */
++	if (len != (!pairwise && jn.group_type == 2 ? 32 : 16)) {
+ 		return 95;
+ 	}
+ 	if (pairwise) {
+@@ -4052,6 +4123,15 @@ jn_wpa_key(void *arg, int pairwise, unsigned idx, const uint8_t *key, size_t len
+ 		jn.key_pending[0] = true;
+ 	} else {
+ 		memcpy(jn.gtk, key, 16);
++		if (len == 32) {
++			/*
++			 * The access point's way round in the handshake (its Michael key to send with first); the firmware takes
++			 * the layout of Linux's mac80211 for a station, the two swapped, as wpa_supplicant installs a TKIP GTK.
++			 */
++			memcpy(jn.gtk + 16, key + 24, 8);
++			memcpy(jn.gtk + 24, key + 16, 8);
++		}
++		jn.gtk_len = (uint8_t)len;
+ 		jn.gtk_idx = idx;
+ 		jn.key_pending[1] = true;
+ 	}
+@@ -4267,17 +4347,23 @@ jn_peer_assoc(void)
+ static bool
+ jn_install_key(bool pairwise)
+ {
+-	uint8_t c[8 + 92 + 4 + 16];
++	uint8_t c[8 + 92 + 4 + 32];
+ 	uint32_t k[23], n;
+ 
+ 	memset(k, 0, sizeof(k));
+ 	memcpy(&k[1], jn.bssid, 6);
+ 	k[3] = pairwise ? 0 : jn.gtk_idx;
+ 	k[4] = pairwise ? 0 : 1;
+-	k[5] = 4;                                               /* AES CCM */
+-	k[20] = 16;
++	bool tkip = !pairwise && jn.gtk_len == 32;
++
++	k[5] = tkip ? 2 : 4;                                    /* WMI cipher: TKIP, AES CCM */
++	k[20] = tkip ? 32 : 16;
++	if (tkip) {
++		k[21] = 8;                                      /* Michael key to send with, to receive with */
++		k[22] = 8;
++	}
+ 	n = wp_cmd(c, 0x5009, 96, k, 92);
+-	wp_tlv(c, &n, 17, pairwise ? jn.ptk : jn.gtk, 16);
++	wp_tlv(c, &n, 17, pairwise ? jn.ptk : jn.gtk, (uint16_t)k[20]);
+ 	jn.sec_ind = false;
+ 	ev("JOIN: installing the %s key", pairwise ? "pairwise" : "group");
+ 	return wp_wmi("install key", c, n);
+@@ -4388,7 +4474,7 @@ jn_rx_frame(const uint8_t *buf, uint16_t mlen)
+ 	size_t n;
+ 
+ 	memcpy(&att, buf + 4, 4);
+-	if (!(att & (1u << 31)) || (att & ((1u << 30) | (1u << 29) | (1u << 3) | (1u << 27) | (1u << 17) | (1u << 16))) ||
++	if (!(att & (1u << 31)) || (att & ((1u << 30) | (1u << 29) | (1u << 28) /* Michael check failed (TKIP) */ | (1u << 3) | (1u << 27) | (1u << 17) | (1u << 16))) ||
+ 	    mlen > WP_HTT_BUFSZ - JN_RXDESC) {
+ 		jn.rx_drop++;
+ 		wp_hist(0x70000000u | ((att >> 24) << 16) | (att & 0xffffu));      /* dropped: the rx_attention bits */
+@@ -5055,6 +5141,33 @@ ew_a80211(bool set, struct sweet_a80211req *rq)
  		}
  		break;
  	}
@@ -241,7 +326,7 @@ index 93649d9..00f2cd6 100644
  	case 4: {                                               /* CHANNEL: {version, {version, channel, flags}} */
  		uint32_t out[4] = { 1, 1, up ? ew_a80211_channel(jn.mhz) : 0, up ? ew_a80211_chflags(jn.mhz) : 0 };
  
-@@ -6549,7 +6645,7 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
+@@ -6549,7 +6662,7 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
  		return false;
  	}
  	p = (uint8_t *)page;
@@ -250,7 +335,7 @@ index 93649d9..00f2cd6 100644
  	*(uint32_t *)(p + 0) = VMID_HLOS;
  	*(uint64_t *)(p + 64) = addr;
  	*(uint64_t *)(p + 72) = size;
-@@ -6561,10 +6657,9 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
+@@ -6561,10 +6674,9 @@ wlfw_assign(uint64_t addr, uint64_t size, bool secure)
  	*(uint64_t *)(p + 264) = phys + 128;
  	*(uint64_t *)(p + 272) = 24 * n;
  	*(uint64_t *)(p + 280) = 0;
@@ -263,7 +348,7 @@ index 93649d9..00f2cd6 100644
  	scm_fifth = phys + 256;
  	result = scm("to share the WLAN memory", SCM_64 | SCM_SIP | SCM_MP_ASSIGN, SCM_ARGS_ASSIGN, phys + 64, 16, phys, &answer);
  	ev("WLFW assign_mem %#llx +%#llx (%s): %d", addr, size, secure ? "secure" : "shared", result);
-@@ -6679,9 +6774,27 @@ wlfw_send_cfg(void)
+@@ -6679,9 +6791,27 @@ wlfw_send_cfg(void)
  	wlfw_queue(at);
  }
  
@@ -291,7 +376,7 @@ index 93649d9..00f2cd6 100644
  	uint32_t at = wlfw_begin(WLFW_WLAN_MODE), mode = 0;     /* QMI_WLFW_MISSION_V01 */
  	uint8_t hw_debug = 0;
  
-@@ -7506,7 +7619,18 @@ sweet_mpss_init(void)
+@@ -7506,7 +7636,18 @@ sweet_mpss_init(void)
  	}
  	started = true;
  	PE_parse_boot_argn("wlanprobe", &g_wlan_probe, sizeof(g_wlan_probe));

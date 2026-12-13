@@ -3685,3 +3685,6 @@ backboardd apply path) that blocks with no timeout.
 
 Next, when Wi-Fi is stable: reproduce with the gradient option and pull SpringBoard and wallpaperd logs to find which
 call never returns.
+
+Lead (2026-12-13, seen in boot logs, not tied to the hang): `PosterBoard` and `AegirPoster`, both wallpaper processes,
+file crash reports during ordinary boots (`logs/wifi-step1.txt`, `logs/wifi-step2.txt`, lines with ` CRASH `).

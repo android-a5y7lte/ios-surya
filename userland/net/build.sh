@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the phone helpers on Linux: theos iOS SDK, clang + ld64.lld, ad-hoc signed.
-# The .c files here are unmodified from lopro104/hakios_kernel_google_sunfish
+# Except for sweet-wlan.c (surya: finds the en0 service ID), the .c files here are unmodified from lopro104/hakios_kernel_google_sunfish
 # (branch ios-sunfish, 12fd53b, userland/net).
 set -e
 cd "$(dirname "$0")"

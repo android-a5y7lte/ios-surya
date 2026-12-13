@@ -18,6 +18,7 @@
 #include <net/if.h>
 #include <sys/types.h>
 #include <sys/sysctl.h>
+#include <stdint.h>
 #include <CoreFoundation/CoreFoundation.h>
 
 typedef const struct __SCDynamicStore *SCDynamicStoreRef;
@@ -29,6 +30,62 @@ extern const char *SCErrorString(int);
 
 #define SERVICE "4CD8DB21-0AC8-40A5-83C6-094D249CFE68"
 #define IFNAME "en0"
+
+/*
+ * surya: publish under the Wi-Fi service the phone's own preferences list for en0. Settings (WiFiKit's IP monitor) looks for
+ * the address under that service and shows the joining spinner until it finds one; SERVICE above is only the fallback, for a
+ * phone whose preferences.plist has sunfish's ID or no en0 service.
+ */
+#define PREFS "/var/preferences/SystemConfiguration/preferences.plist"
+
+static char service_id[64] = SERVICE;
+static bool own_service = true;                 /* false: the service is iOS's, its Setup: keys are not ours to write */
+
+static CFStringRef
+skey(const char *before, const char *after)
+{
+	return CFStringCreateWithFormat(NULL, NULL, CFSTR("%s%s%s"), before, service_id, after);
+}
+
+static void
+find_service(void)
+{
+	static uint8_t buf[256 * 1024];
+	FILE *f = fopen(PREFS, "r");
+	size_t n = f != NULL ? fread(buf, 1, sizeof(buf), f) : 0;
+
+	if (f != NULL) {
+		fclose(f);
+	}
+	CFDataRef data = CFDataCreate(NULL, buf, (CFIndex)n);
+	CFPropertyListRef plist = n != 0 ? CFPropertyListCreateWithData(NULL, data, kCFPropertyListImmutable, NULL, NULL) : NULL;
+	CFRelease(data);
+	if (plist == NULL || CFGetTypeID(plist) != CFDictionaryGetTypeID()) {
+		return;
+	}
+	CFDictionaryRef services = CFDictionaryGetValue(plist, CFSTR("NetworkServices"));
+	if (services != NULL && CFGetTypeID(services) == CFDictionaryGetTypeID()) {
+		CFIndex count = CFDictionaryGetCount(services);
+		const void **ids = calloc((size_t)count + 1, sizeof(*ids));
+		const void **vals = calloc((size_t)count + 1, sizeof(*vals));
+
+		CFDictionaryGetKeysAndValues(services, ids, vals);
+		for (CFIndex i = 0; i < count; i++) {
+			CFDictionaryRef ifd = CFGetTypeID(vals[i]) == CFDictionaryGetTypeID() ?
+			    CFDictionaryGetValue(vals[i], CFSTR("Interface")) : NULL;
+			CFStringRef dev = ifd != NULL ? CFDictionaryGetValue(ifd, CFSTR("DeviceName")) : NULL;
+
+			if (dev != NULL && CFEqual(dev, CFSTR(IFNAME)) &&
+			    CFStringGetCString(ids[i], service_id, sizeof(service_id), kCFStringEncodingUTF8)) {
+				own_service = strcmp(service_id, SERVICE) == 0;
+				break;
+			}
+		}
+		free(ids);
+		free(vals);
+	}
+	CFRelease(plist);
+}
 
 static CFArrayRef
 strings(int n, const char *const *v)
@@ -86,7 +143,7 @@ publish_service(SCDynamicStoreRef store, const char *ip, const char *mask, const
 		CFSTR("PrimaryInterface"), CFSTR("PrimaryService"), CFSTR("Router")
 	};
 	const void *glob_values[] = {
-		CFSTR(IFNAME), CFSTR(SERVICE), router_str
+		CFSTR(IFNAME), skey("", ""), router_str
 	};
 	CFDictionaryRef glob = dict(3, glob_keys, glob_values);
 
@@ -118,18 +175,18 @@ publish_service(SCDynamicStoreRef store, const char *ip, const char *mask, const
 	CFDictionaryRef rank_dict = dict(1, rank_keys, rank_values);
 
 	const void *keys[] = {
-		CFSTR("State:/Network/Service/" SERVICE "/IPv4"),
-		CFSTR("State:/Network/Service/" SERVICE "/DNS"),
+		skey("State:/Network/Service/", "/IPv4"),
+		skey("State:/Network/Service/", "/DNS"),
 		CFSTR("State:/Network/Interface/" IFNAME "/IPv4"),
 		CFSTR("State:/Network/Interface/" IFNAME "/DNS"),
 		CFSTR("State:/Network/Global/IPv4"),
 		CFSTR("State:/Network/Global/DNS"),
-		CFSTR("State:/Network/Service/" SERVICE),
-		CFSTR("Setup:/Network/Service/" SERVICE "/IPv4"),
-		CFSTR("Setup:/Network/Service/" SERVICE "/Interface"),
+		skey("State:/Network/Service/", ""),
+		skey("Setup:/Network/Service/", "/IPv4"),
+		skey("Setup:/Network/Service/", "/Interface"),
 	};
 	const void *values[] = { ipv4, dnsd, ipv4, dnsd, glob, gdns, rank_dict, ipv4, ifd };
-	CFDictionaryRef set = dict(9, keys, values);
+	CFDictionaryRef set = dict(own_service ? 9 : 7, keys, values);
 
 	Boolean ok = SCDynamicStoreSetMultiple(store, set, NULL, NULL);
 
@@ -157,7 +214,7 @@ publish_service(SCDynamicStoreRef store, const char *ip, const char *mask, const
 		fprintf(stderr, "sweet-wlan: SCDynamicStoreSetMultiple failed: %s\n", SCErrorString(SCError()));
 		return -1;
 	}
-	printf("sweet-wlan: published service %s (" IFNAME " %s, router %s, DNS %s, 1.1.1.1, 8.8.8.8)\n", SERVICE, ip, router, dns);
+	printf("sweet-wlan: published service %s (" IFNAME " %s, router %s, DNS %s, 1.1.1.1, 8.8.8.8)\n", service_id, ip, router, dns);
 	return 0;
 }
 
@@ -165,20 +222,20 @@ static void
 unpublish_service(SCDynamicStoreRef store)
 {
 	const void *keys[] = {
-		CFSTR("State:/Network/Service/" SERVICE "/IPv4"),
-		CFSTR("State:/Network/Service/" SERVICE "/DNS"),
+		skey("State:/Network/Service/", "/IPv4"),
+		skey("State:/Network/Service/", "/DNS"),
 		CFSTR("State:/Network/Interface/" IFNAME "/IPv4"),
 		CFSTR("State:/Network/Interface/" IFNAME "/DNS"),
 		CFSTR("State:/Network/Global/IPv4"),
 		CFSTR("State:/Network/Global/DNS"),
-		CFSTR("State:/Network/Service/" SERVICE),
-		CFSTR("Setup:/Network/Service/" SERVICE "/IPv4"),
-		CFSTR("Setup:/Network/Service/" SERVICE "/Interface"),
+		skey("State:/Network/Service/", ""),
+		skey("Setup:/Network/Service/", "/IPv4"),
+		skey("Setup:/Network/Service/", "/Interface"),
 	};
-	CFArrayRef remove = CFArrayCreate(NULL, keys, 9, &kCFTypeArrayCallBacks);
+	CFArrayRef remove = CFArrayCreate(NULL, keys, own_service ? 9 : 7, &kCFTypeArrayCallBacks);
 	SCDynamicStoreSetMultiple(store, NULL, remove, NULL);
 	CFRelease(remove);
-	printf("sweet-wlan: unpublished service %s\n", SERVICE);
+	printf("sweet-wlan: unpublished service %s\n", service_id);
 }
 
 static int
@@ -223,6 +280,8 @@ main(int argc, char *argv[])
 			strncpy(dns, argv[i], sizeof(dns) - 1);
 		}
 	}
+
+	find_service();
 
 	SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("sweet-wlan"), NULL, NULL);
 	if (store == NULL) {

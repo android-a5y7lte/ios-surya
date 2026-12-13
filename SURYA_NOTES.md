@@ -339,6 +339,13 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   network evaluation seen in the unified log.
 - Next idea: disassemble WiFiKit (needs the 3.2 GB dyld cache off the phone, about an hour) to find what draws it.
 
+### Spinner: cause found via sunfish (2026-12-13)
+- sunfish `docs/notes-history.md` (10-29): WiFiKit `-[WFNetworkListController _updateCurrentNetworkIPState]` draws the
+  spinner until `WFIPMonitor` sees an IP under the en0 Wi-Fi service of the preferences.
+- Ours: `preferences.plist` has `B865BA05-...` for en0, `sweet-wlan` published under sunfish's `4CD8DB21-...`.
+  `userland/net/sweet-wlan.c` now reads the en0 service ID from the preferences (installed; old binary
+  `/var/root/bin/sweet-wlan.before-svcid`; run once on the live boot). Settings result: awaiting the owner.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

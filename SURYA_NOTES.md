@@ -331,6 +331,14 @@ Session B boot result (2026-12-13, log `logs/wifi-wifid.txt`):
   the log stream stopped, and `en0` did not answer from the PC either (cause not established; a guess is that the new
   `configd` cleared the interface addresses). Do not repeat this on a phone with only USB to reach it.
 
+### Auto-join boot: spinner stays with `en0` primary (2026-12-13, `logs/wifi-autotick.txt`)
+- `net.conf` restored; driver joined at 12 s; default route on `en0`, `ue0` second; no `Never` rank on `en0` in this
+  boot; clock set from the network. Settings (owner): spinner. Settings logged `new state Associated`,
+  `isAssociating=0`.
+- So the `Never`/primary-interface explanation above does **not** account for the spinner. Cause unknown. No captive
+  network evaluation seen in the unified log.
+- Next idea: disassemble WiFiKit (needs the 3.2 GB dyld cache off the phone, about an hour) to find what draws it.
+
 ## Handoff 2026-12-08: composition glitches FIXED (patch 0198); next is GPU speed
 
 **Result (owner, 3+ min of scrolling/typing/swiping and screen off/on):** glitches gone, they do not come back with use,

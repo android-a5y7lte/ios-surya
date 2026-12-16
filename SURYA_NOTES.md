@@ -1,5 +1,50 @@
 # ios-surya — port notes (POCO X3 NFC, `surya`)
 
+## Status: PARKED 2026-12-16 — iOS 16 track complete; see `surya-ios27`
+
+iOS 16 track complete. Successor:
+[`android-a5y7lte/surya-ios27`](https://github.com/android-a5y7lte/surya-ios27)
+(iOS 27 base via
+[`lopro104/hakios_kernel_google_sunfish`](https://github.com/lopro104/hakios_kernel_google_sunfish)
+branch `sunfish-27`). This repo is reference and fallback; see `surya-ios27`
+for active work. The phone can still boot iOS 16 images any time.
+
+**Why switch.** lopro104 has iOS 27.2 running on SM7150 (Pixel 4a `sunfish`,
+same SoC as surya) with WCN3990 Wi-Fi full stack (scan + WPA2 + DHCP + Safari
++ SSH) and Adreno 618 Metal plug-in drawing in backboardd, including Liquid
+Glass. 2409 commits on `sunfish-27`. Known issue: stopping modem hangs.
+Bluetooth not yet. Once panel + surya-specific device bits are ported, this
+is a leapfrog over the iOS 16 base.
+
+**Final working commit on this track.** `surya-wifi` tip, tag
+`v0.1-ios16-final-wifi` (= `e59402b`).
+
+**What works at end-of-track (iOS 16 on surya).** Wi-Fi via `net.conf`
+auto-join at boot, Settings → Wi-Fi tap-to-join with password, DHCP + DNS +
+default route, ~35 Mbps real throughput, Safari rendering with WebKit.GPU,
+120 Hz panel with software vsync, backlight off on screen-off, Metal
+composition through metal2vulkan + Turnip (cabd902 + 0200).
+
+**Backlog — candidates for `surya-ios27` revisit.**
+- Status bar Wi-Fi icon missing while connected and routing through `en0`.
+- Settings spinner root cause (patched by publishing under the correct
+  service ID in `userland/net/sweet-wlan.c`; deeper cause not traced).
+- Forget This Network does not actually disconnect (driver accepts and
+  ignores `DISASSOCIATE`).
+- Rejoin of an iOS-saved network after restart. Fix is patch 0206 on
+  `surya-wifi` (AppleKeyStore wrap/unwrap), built by CI run 49168473352
+  (#190, success). **Not yet phone-tested.**
+- Wallpaper processes crash in boot logs; gradient commit hangs
+  SpringBoard; picker is empty.
+- Secure sites fail in the first minute after boot (clock at 1970 until NTP
+  sets it; certificates look not-yet-valid).
+- Safari install script for `com.apple.WebKit.GPU` in
+  `/var/local/mtl2-clients` (currently set by hand on this phone only).
+- Shutdown handshake.
+- Power-button remap.
+
+---
+
 Fork of [dipa-studio/ios-sweet](https://github.com/dipa-studio/ios-sweet). The
 upstream `NOTES.md` is the sweet (Redmi Note 10 Pro) history and stays as
 reference. **This file is the handoff for the surya port.**
